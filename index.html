@@ -739,7 +739,6 @@ const SETTING_INFO = {
   aux_adc_low_val: ['Entradas aux.', 'Punto bajo · valor'],
   aux_adc_high_val: ['Entradas aux.', 'Punto alto · valor'],
   aux_light_night_mv: ['Entradas aux.', 'Noche por encima de'],
-  ecu_iobox: ['Entradas aux.', 'IN1 a la ECU como MS IO-Box'],
   ecu_aux_lua: ['Entradas aux.', 'Enviar a la ECU por Lua (0x301)'],
 };
 
@@ -1178,10 +1177,9 @@ const BRIGHT_SOURCES = { BEAM_OR_TIME: 'Luces bajas u horario', LOW_BEAM: 'Solo 
 
 /* Auxiliary inputs (aux board connector): options and the fields each mode uses */
 const AUX_FIELDS = ['aux_in1_mode', 'aux_in1_pulses_km', 'aux_adc_mode', 'aux_adc_low_mv', 'aux_adc_high_mv',
-  'aux_adc_low_val', 'aux_adc_high_val', 'aux_light_night_mv', 'ecu_iobox', 'ecu_aux_lua'];
+  'aux_adc_low_val', 'aux_adc_high_val', 'aux_light_night_mv', 'ecu_aux_lua'];
 const AUX_IN1_MODES = { OFF: 'Apagada', SWITCH: 'Interruptor', SPEED: 'Sensor de velocidad' };
 const AUX_ADC_MODES = { OFF: 'Apagada', LINEAR: 'Sensor 0-5 V', LIGHT: 'Sensor de luz' };
-const AUX_IOBOX = { OFF: 'No', '0x220': 'ID 0x220', '0x240': 'ID 0x240' };
 
 /* Oil and fuel pressure share one choice, as on the dash's units screen */
 const UNIT_ROWS = [
@@ -1531,17 +1529,13 @@ function renderAux() {
         : 'El pin 5 tiene una resistencia de 2.7 kΩ a 5 V: sirve para sensores resistivos a tierra; uno activo de 0-5 V debe poder con esa carga.'}</p>
     </section>`);
   }
-  const iobox = fieldOf('ecu_iobox');
   const lua = fieldOf('ecu_aux_lua');
-  if (iobox || lua) {
+  if (lua) {
     out.push(`<section>
       <h2>Compartir con la ECU (rusEFI)</h2>
-      ${iobox ? `<div class="set-row"><div class="row-text"><b class="set-title">IN1 como MS IO-Box</b>` +
-        `<small>En TunerStudio, el mismo ID en CAN MS IO-Box; IN1 queda como "MS IO-Box 0 SW1"</small></div>` +
-        seg('set', 'ecu_iobox', iobox.options.map((o) => [o, AUX_IOBOX[o] || o]), iobox.value) + '</div>' : ''}
-      ${lua ? `<label class="switch-row"><span><b class="set-title">Enviar por Lua (0x301)</b>` +
-        `<small>Analógica, velocidad e IN1 para adv_dash.lua</small></span>` +
-        `<input type="checkbox" ${dataAttrs('bool', 'ecu_aux_lua')}${lua.value === '1' ? ' checked' : ''}></label>` : ''}
+      <label class="switch-row"><span><b class="set-title">Enviar a la ECU (frame 0x301)</b>` +
+        `<small>Analógica, velocidad e IN1 para adv_dash.lua; en el script eliges qué sensor de rusEFI recibe cada una</small></span>` +
+        `<input type="checkbox" ${dataAttrs('bool', 'ecu_aux_lua')}${lua.value === '1' ? ' checked' : ''}></label>
     </section>`);
   }
   return out.join('');
