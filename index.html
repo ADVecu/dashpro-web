@@ -731,6 +731,15 @@ const SETTING_INFO = {
   engine_map: ['ECU', 'Mapa de motor'],
   launch_armed: ['ECU', 'Launch armado al arrancar'],
   turn_blink_internal: ['ECU', 'Parpadeo interno de direccionales'],
+  aux_in1_mode: ['Entradas aux.', 'Entrada digital IN1'],
+  aux_in1_pulses_km: ['Entradas aux.', 'Pulsos por km'],
+  aux_adc_mode: ['Entradas aux.', 'Entrada analógica'],
+  aux_adc_low_mv: ['Entradas aux.', 'Punto bajo · voltaje'],
+  aux_adc_high_mv: ['Entradas aux.', 'Punto alto · voltaje'],
+  aux_adc_low_val: ['Entradas aux.', 'Punto bajo · valor'],
+  aux_adc_high_val: ['Entradas aux.', 'Punto alto · valor'],
+  aux_light_night_mv: ['Entradas aux.', 'Noche por encima de'],
+  ecu_aux_lua: ['Entradas aux.', 'Enviar a la ECU por Lua (0x301)'],
 };
 
 /* Channels of the "L" line with the colors and ranges of the dash's Live Data screen.
@@ -750,6 +759,9 @@ const LV = {
   fuelp: { name: 'Presión comb.', color: '#96d25a', min: 0, max: 700, kind: 'press', unit: 'fuelp_unit', alert: ['fuelp'] },
   batt: { name: 'Batería', color: '#78aaff', min: 8000, max: 16000, kind: 'volt', alert: ['batt', 'batt_high'] },
   fuel: { name: 'Combustible', color: '#ffaa64', min: 0, max: 100, kind: 'pct', alert: ['fuel'] },
+  aux_mv: { name: 'Entrada analógica', color: '#a0e0c8', min: 0, max: 5000, kind: 'volt' },
+  aux_val10: { name: 'Analógica calibrada', color: '#7fd0ff', kind: 'x10' },
+  aux_in1: { name: 'Entrada IN1', color: '#d0d0a0', min: 0, max: 1, kind: 'onoff' },
 };
 const LV_TILES = ['tps', 'map', 'lambda', 'clt', 'iat', 'oilt', 'oilp', 'fuelp', 'batt', 'fuel'];
 const LV_DEFAULT_SEL = ['rpm', 'tps', 'map', 'lambda']; // the dash's Live Data screen
@@ -1133,7 +1145,7 @@ const ZONE = { cold: '#3b9eff', ok: '#2e9e5b', warn: '#f5a623', danger: '#ff3b4f
 
 const SET_SECTIONS = [
   ['rpm', 'RPM y cambio'], ['alerts', 'Alertas'], ['display', 'Pantalla'],
-  ['units', 'Unidades'], ['ecu', 'ECU y luces'], ['other', 'Otros'], ['advanced', 'Avanzado'],
+  ['units', 'Unidades'], ['ecu', 'ECU y luces'], ['aux', 'Entradas aux.'], ['other', 'Otros'], ['advanced', 'Avanzado'],
 ];
 
 /* RPM thresholds from the lowest up: [name, label, color] */
@@ -1161,7 +1173,13 @@ const SLOTS = [['Frío', ZONE.cold], ['Aviso', ZONE.warn], ['Peligro', ZONE.dang
 const MAP_DEFAULTS = { 100: [95, 98], 250: [230, 240], 300: [280, 290], 600: [550, 580] };
 
 const DISPLAY_FIELDS = ['bright_day', 'bright_night', 'bright_source', 'day_start_hour', 'night_start_hour'];
-const BRIGHT_SOURCES = { BEAM_OR_TIME: 'Luces bajas u horario', LOW_BEAM: 'Solo luces bajas', TIME: 'Solo horario' };
+const BRIGHT_SOURCES = { BEAM_OR_TIME: 'Luces bajas u horario', LOW_BEAM: 'Solo luces bajas', TIME: 'Solo horario', LIGHT_SENSOR: 'Sensor de luz' };
+
+/* Auxiliary inputs (aux board connector): options and the fields each mode uses */
+const AUX_FIELDS = ['aux_in1_mode', 'aux_in1_pulses_km', 'aux_adc_mode', 'aux_adc_low_mv', 'aux_adc_high_mv',
+  'aux_adc_low_val', 'aux_adc_high_val', 'aux_light_night_mv', 'ecu_aux_lua'];
+const AUX_IN1_MODES = { OFF: 'Apagada', SWITCH: 'Interruptor', SPEED: 'Sensor de velocidad' };
+const AUX_ADC_MODES = { OFF: 'Apagada', LINEAR: 'Sensor 0-5 V', LIGHT: 'Sensor de luz' };
 
 /* Oil and fuel pressure share one choice, as on the dash's units screen */
 const UNIT_ROWS = [
@@ -1246,6 +1264,7 @@ function sectionFields() {
     display: DISPLAY_FIELDS.filter(has),
     units: UNIT_ROWS.flatMap((r) => r.fields).filter(has),
     ecu: ['engine_map', ...ECU_TOGGLES.map(([n]) => n)].filter(has),
+    aux: AUX_FIELDS.filter(has),
   };
   const used = new Set(Object.values(out).flat());
   out.other = state.schema.map((f) => f.name).filter((n) => !used.has(n));
@@ -1269,6 +1288,10 @@ function railSub(id, fields) {
     case 'ecu':
       return [fieldOf('engine_map') && `Mapa ${valOf('engine_map')}`,
               fieldOf('launch_armed') && `Launch ${valOf('launch_armed') === '1' ? 'armado' : 'apagado'}`]
+        .filter(Boolean).join(' · ');
+    case 'aux':
+      return [fieldOf('aux_in1_mode') && `IN1 ${(AUX_IN1_MODES[valOf('aux_in1_mode')] || '').toLowerCase()}`,
+              fieldOf('aux_adc_mode') && `Analógica ${(AUX_ADC_MODES[valOf('aux_adc_mode')] || '').toLowerCase()}`]
         .filter(Boolean).join(' · ');
     default: return `${fields.other.length} ajustes`;
   }
@@ -1433,7 +1456,9 @@ function renderDisplay() {
       ${seg('set', 'bright_source', src.options.map((o) => [o, BRIGHT_SOURCES[o] || o]), src.value)}
       ${hours.length ? '<div class="hours">' + hours.map(([n, l]) =>
         `<div class="stepper"><span class="hint">${l}</span>${stepBtns('hour', n, fmtHour(numOf(n)))}</div>`).join('') + '</div>' : ''}
-      <p class="note">El brillo de noche se usa con las luces bajas encendidas o fuera del horario de día, según lo que elijas arriba.</p>
+      <p class="note">${src.value === 'LIGHT_SENSOR'
+        ? 'El brillo de noche lo decide el sensor de luz de la entrada analógica (Entradas aux.). Sin él, se usa el horario.'
+        : 'El brillo de noche se usa con las luces bajas encendidas o fuera del horario de día, según lo que elijas arriba.'}</p>
     </section>`);
   }
   return out.join('');
@@ -1471,7 +1496,52 @@ function renderEcu() {
   return out.join('');
 }
 
-const SECTION_RENDER = { rpm: renderRpm, alerts: renderAlerts, display: renderDisplay, units: renderUnits, ecu: renderEcu };
+/* Number fields go in as placeholders; renderSettings swaps in renderField() rows */
+const fieldSlot = (n) => fieldOf(n) ? `<div data-field="${esca(n)}"></div>` : '';
+
+function renderAux() {
+  const out = [];
+  const in1 = fieldOf('aux_in1_mode');
+  if (in1) {
+    out.push(`<section>
+      <h2>Entrada digital IN1</h2>
+      ${seg('set', 'aux_in1_mode', in1.options.map((o) => [o, AUX_IN1_MODES[o] || o]), in1.value)}
+      ${in1.value === 'SPEED' ? fieldSlot('aux_in1_pulses_km') : ''}
+      <p class="note">${in1.value === 'SPEED'
+        ? 'La velocidad del dash sale de este sensor en vez de la ECU. Pulsos por km: los del sensor (dientes × vueltas por km).'
+        : 'Se activa al conectarla a tierra (pin 14 del conector).'}</p>
+    </section>`);
+  }
+  const adc = fieldOf('aux_adc_mode');
+  if (adc) {
+    const fields = adc.value === 'LINEAR' ? ['aux_adc_low_mv', 'aux_adc_low_val', 'aux_adc_high_mv', 'aux_adc_high_val']
+      : adc.value === 'LIGHT' ? ['aux_light_night_mv'] : [];
+    const live = state.live && state.live.aux_mv !== undefined
+      ? `<p class="note">Ahora: ${lvText('aux_mv', Number(state.live.aux_mv))}${adc.value === 'LINEAR'
+        ? ` · ${(Number(state.live.aux_val10) / 10).toFixed(1)}${state.live.aux_fault === '1' ? ' · sin sensor o en corto' : ''}` : ''}</p>` : '';
+    out.push(`<section>
+      <h2>Entrada analógica 0-5 V</h2>
+      ${seg('set', 'aux_adc_mode', adc.options.map((o) => [o, AUX_ADC_MODES[o] || o]), adc.value)}
+      ${fields.map(fieldSlot).join('')}
+      ${live}
+      <p class="note">${adc.value === 'LIGHT'
+        ? 'Fotocelda (LDR) entre el pin 5 y tierra: con menos luz sube el voltaje. Usa Pantalla › Cambio día / noche › Sensor de luz.'
+        : 'El pin 5 tiene una resistencia de 2.7 kΩ a 5 V: sirve para sensores resistivos a tierra; uno activo de 0-5 V debe poder con esa carga.'}</p>
+    </section>`);
+  }
+  const lua = fieldOf('ecu_aux_lua');
+  if (lua) {
+    out.push(`<section>
+      <h2>Compartir con la ECU (rusEFI)</h2>
+      <label class="switch-row"><span><b class="set-title">Enviar a la ECU (frame 0x301)</b>` +
+        `<small>Analógica, velocidad e IN1 para adv_dash.lua; en el script eliges qué sensor de rusEFI recibe cada una</small></span>` +
+        `<input type="checkbox" ${dataAttrs('bool', 'ecu_aux_lua')}${lua.value === '1' ? ' checked' : ''}></label>
+    </section>`);
+  }
+  return out.join('');
+}
+
+const SECTION_RENDER = { rpm: renderRpm, alerts: renderAlerts, display: renderDisplay, units: renderUnits, ecu: renderEcu, aux: renderAux };
 
 /* Identity of a control across re-renders, to keep the keyboard focus on it */
 const controlKey = (el) => (el && el.dataset && el.dataset.act)
@@ -1501,6 +1571,7 @@ function renderSettings() {
     for (const n of fields.other) body.firstChild.appendChild(renderField(fieldOf(n)));
   } else {
     body.innerHTML = SECTION_RENDER[sec]();
+    for (const el of body.querySelectorAll('[data-field]')) el.replaceWith(renderField(fieldOf(el.dataset.field)));
     updateAlertLive();
   }
 
@@ -1829,6 +1900,10 @@ const rpmMarks = () => ({ warn: numOf('rpm_warning') || 6000, shift: numOf('rpm_
 function lvRange(k) {
   if (k === 'rpm') return [0, Math.min(10000, Math.ceil((rpmMarks().red + 500) / 1000) * 1000)];
   if (k === 'map') return [0, Number(valOf('map_max')) || 250];
+  if (k === 'aux_val10') {
+    const a = numOf('aux_adc_low_val') * 10, b = numOf('aux_adc_high_val') * 10;
+    return a === b ? [a - 10, a + 10] : [Math.min(a, b), Math.max(a, b)];
+  }
   return [LV[k].min, LV[k].max];
 }
 
@@ -1843,6 +1918,8 @@ function lvFmt(k, v) {
     case 'press': return valOf(LV[k].unit) === 'PSI' ? [String(kpaToPsi(v)), 'psi'] : [String(Math.round(v)), 'kPa'];
     case 'lambda': return [valOf('lambda_unit') === 'LAMBDA' ? (v * 0.0001).toFixed(2) : (v * 0.00147).toFixed(1), ''];
     case 'volt': return [(v / 1000).toFixed(1), 'V'];
+    case 'x10': return [(v / 10).toFixed(1), ''];
+    case 'onoff': return [v ? 'Activa' : 'Libre', ''];
     default: return [String(Math.round(v)), '%'];
   }
 }
