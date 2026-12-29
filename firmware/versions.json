@@ -1,6 +1,29 @@
 {
   "versions": [
     {
+      "version": "1.2.0",
+      "date": "2026-12-29",
+      "file": "dashpro_1.2.0.dashfw",
+      "size": 43584740,
+      "sha256": "ffeed9cf21c8040740e6d22fc146b6e8ddb687979ea9a9ff9a3c9cbd32f98431",
+      "summary": "Entradas auxiliares (interruptor, sensor de velocidad, sensor analógico o de luz) que también se comparten con rusEFI, y arreglo del cambio de mapa Engine 2/3.",
+      "changes": {
+        "Nuevo": [
+          "Entradas auxiliares, configurables en esta página (Entradas aux.): IN1 como interruptor o sensor de velocidad (el dash muestra esa velocidad en vez de la de la ECU) y una entrada analógica 0-5 V como sensor lineal de dos puntos o sensor de luz.",
+          "Entrada analógica con filtro ajustable y umbrales de falla (corto y desconectado) que se pueden desactivar para sensores que usan todo el rango 0-5 V.",
+          "Brillo de noche por el sensor de luz de la entrada analógica.",
+          "Compartir las entradas con rusEFI por CAN: con el script `adv_dash.lua` en la ECU, la analógica y la velocidad llegan como sensores y IN1 como clutch, freno, AC o torque reduction. Requiere cargar el `adv_dash.lua` nuevo y activar `luaCanRxWorkaround` en TunerStudio.",
+          "Telemetría en vivo con los valores de las entradas auxiliares.",
+          "Experimental: el dash detecta el módulo inalámbrico ESP32-C3 de la placa REV-D y ofrece Bluetooth (BLE). Sin el módulo no cambia nada. Aún no se ha probado con la placa."
+        ],
+        "Corregido": [
+          "Los botones Engine 2 y Engine 3 estaban cruzados. Después de actualizar, si usabas el mapa 2 o 3, elígelo otra vez.",
+          "El dash ya no cambia el mapa ni el launch guardados por lo que reporta la ECU cuando el Lua tarda en arrancar.",
+          "Para quien instaló la 1.1.0 desde GitHub: el dash ya se apaga normal al quitar el USB con el encendido apagado."
+        ]
+      }
+    },
+    {
       "version": "1.1.0",
       "date": "2026-10-27",
       "file": "dashpro_1.1.0.dashfw",
