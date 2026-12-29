@@ -3390,7 +3390,8 @@ function init() {
   }
   if (!('showDirectoryPicker' in window)) {
     $('btn-sd-pick').disabled = true;
-    $('sd-info').textContent = 'Este navegador no permite acceder a carpetas; usa Chrome o Edge.';
+    $('sd-info').textContent = 'Este navegador no puede abrir la SD del dash. Hazlo desde un PC con Chrome o Edge y el cable USB.';
+    fwStep('Desde aquí no se puede actualizar el dash. Usa un PC con el cable USB, o copia el paquete .dashfw a la SD y en el dash toca Ajustes › Sistema › Buscar actualización.', null);
   }
 
   for (const b of $('tabs').children) b.onclick = () => showPage(b.dataset.page);
