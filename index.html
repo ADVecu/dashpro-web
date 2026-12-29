@@ -764,6 +764,12 @@ const LV = {
   aux_in1: { name: 'Entrada IN1', color: '#d0d0a0', min: 0, max: 1, kind: 'onoff' },
 };
 const LV_TILES = ['tps', 'map', 'lambda', 'clt', 'iat', 'oilt', 'oilp', 'fuelp', 'batt', 'fuel'];
+/* Aux input tiles, only for the inputs turned on in Ajustes › Entradas aux. */
+const lvAuxTiles = () => [
+  ...(valOf('aux_in1_mode') === 'SWITCH' ? ['aux_in1'] : []),
+  ...(valOf('aux_adc_mode') && valOf('aux_adc_mode') !== 'OFF' ? ['aux_mv'] : []),
+  ...(valOf('aux_adc_mode') === 'LINEAR' ? ['aux_val10'] : []),
+];
 const LV_DEFAULT_SEL = ['rpm', 'tps', 'map', 'lambda']; // the dash's Live Data screen
 const LV_MAX_SEL = 4;
 const LV_KEEP_MS = 65000;
@@ -2010,7 +2016,7 @@ function renderLive() {
       (has('gear') ? '<div class="lv-gear">MARCHA<output data-gear></output></div>' : '') + '</div>' +
       lvPlot('lv-spark', ['spd'], { pause: true, fill: true }) + '</section>';
   }
-  const tiles = LV_TILES.filter(has).map((k) =>
+  const tiles = [...LV_TILES, ...lvAuxTiles()].filter(has).map((k) =>
     `<button class="lv-tile" data-toggle="${k}" aria-pressed="${sel.includes(k)}" style="--c:${LV[k].color}">` +
     `<span class="lv-name">${LV_CHECK}<b>${esc(lvName(k))}</b><span class="lv-zone" data-zone="${k}"></span></span>` +
     `<span class="lv-val" data-val="${k}"></span>` +
