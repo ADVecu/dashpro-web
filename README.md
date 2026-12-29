@@ -22,6 +22,8 @@ When releasing, bump `CACHE_VERSION` in `sw.js` so installed copies pick up the 
 
 The app is also published as a Cloudflare Worker (`wrangler.jsonc`). Cloudflare deploys it from `main` on every push and serves this folder as static files; `.assetsignore` lists what is left out.
 
+If the Worker's Deployments page stops showing new builds, check Settings → Build: a "disconnected from your Git account" notice means the Cloudflare GitHub app lost access to this repository. Reconnect it with **Manage**, then push to `main`.
+
 Firmware packages are bigger than the 25 MiB Cloudflare allows for a static file, so they are stored in the R2 bucket `dashpro-firmware` and `worker.js` serves them at the same path, `firmware/<file>`. `firmware/versions.json` stays in the repo.
 
 To try it locally with the Worker and a local copy of the bucket:
