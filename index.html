@@ -741,6 +741,7 @@ const SETTING_INFO = {
   aux_light_night_mv: ['Entradas aux.', 'Noche por encima de'],
   aux_adc_fault_low_mv: ['Entradas aux.', 'Falla por debajo de (0 = no revisar)'],
   aux_adc_fault_high_mv: ['Entradas aux.', 'Falla por encima de (0 = no revisar)'],
+  aux_adc_filter_ms: ['Entradas aux.', 'Filtro (0 = sin filtro)'],
   ecu_aux_lua: ['Entradas aux.', 'Enviar a la ECU por Lua (0x301)'],
 };
 
@@ -1185,7 +1186,7 @@ const BRIGHT_SOURCES = { BEAM_OR_TIME: 'Luces bajas u horario', LOW_BEAM: 'Solo 
 
 /* Auxiliary inputs (aux board connector): options and the fields each mode uses */
 const AUX_FIELDS = ['aux_in1_mode', 'aux_in1_pulses_km', 'aux_adc_mode', 'aux_adc_low_mv', 'aux_adc_high_mv',
-  'aux_adc_low_val', 'aux_adc_high_val', 'aux_adc_fault_low_mv', 'aux_adc_fault_high_mv', 'aux_light_night_mv', 'ecu_aux_lua'];
+  'aux_adc_low_val', 'aux_adc_high_val', 'aux_adc_fault_low_mv', 'aux_adc_fault_high_mv', 'aux_adc_filter_ms', 'aux_light_night_mv', 'ecu_aux_lua'];
 const AUX_IN1_MODES = { OFF: 'Apagada', SWITCH: 'Interruptor', SPEED: 'Sensor de velocidad' };
 const AUX_ADC_MODES = { OFF: 'Apagada', LINEAR: 'Sensor 0-5 V', LIGHT: 'Sensor de luz' };
 
@@ -1522,7 +1523,7 @@ function renderAux() {
   }
   const adc = fieldOf('aux_adc_mode');
   if (adc) {
-    const fields = adc.value === 'LINEAR' ? ['aux_adc_low_mv', 'aux_adc_low_val', 'aux_adc_high_mv', 'aux_adc_high_val', 'aux_adc_fault_low_mv', 'aux_adc_fault_high_mv']
+    const fields = adc.value === 'LINEAR' ? ['aux_adc_low_mv', 'aux_adc_low_val', 'aux_adc_high_mv', 'aux_adc_high_val', 'aux_adc_fault_low_mv', 'aux_adc_fault_high_mv', 'aux_adc_filter_ms']
       : adc.value === 'LIGHT' ? ['aux_light_night_mv'] : [];
     const live = state.live && state.live.aux_mv !== undefined
       ? `<p class="note">Ahora: ${lvText('aux_mv', Number(state.live.aux_mv))}${adc.value === 'LINEAR'
@@ -1535,7 +1536,7 @@ function renderAux() {
       <p class="note">${adc.value === 'LIGHT'
         ? 'Fotocelda (LDR) entre el pin 5 y tierra: con menos luz sube el voltaje. Usa Pantalla › Cambio día / noche › Sensor de luz.'
         : 'El pin 5 tiene una resistencia de 2.7 kΩ a 5 V: sirve para sensores resistivos a tierra; uno activo de 0-5 V debe poder con esa carga.' +
-          (adc.value === 'LINEAR' ? ' Fuera de los límites de falla el valor se marca inválido (sensor suelto o en corto) y la ECU deja de recibirlo; pon 0 para no revisar ese lado si tu sensor usa todo el rango 0-5 V.' : '')}</p>
+          (adc.value === 'LINEAR' ? ' Fuera de los límites de falla el valor se marca inválido (sensor suelto o en corto) y la ECU deja de recibirlo; pon 0 para no revisar ese lado si tu sensor usa todo el rango 0-5 V. Filtro: más ms = lectura más estable pero más lenta (con 20 ms sigue un cambio en ~0.1 s).' : '')}</p>
     </section>`);
   }
   const lua = fieldOf('ecu_aux_lua');
