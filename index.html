@@ -564,7 +564,7 @@
     <section>
       <h2>Actualizar</h2>
       <p class="note" style="margin-top:0">
-        Se copia el paquete a la SD del dash, el dash lo verifica, instala el código en el banco libre y reinicia.
+        Se copia el paquete a la SD del dash (por Bluetooth, solo lo que cambió), el dash lo verifica, instala el código en el banco libre y reinicia.
         Si cambiaron los gráficos, al arrancar muestra "ACTUALIZANDO GRAFICOS" (puede tardar unos minutos).
         Conecta la batería y no apagues el dash durante la actualización.
       </p>
@@ -699,6 +699,7 @@ const BLE_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 const BLE_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 const BLE_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 const BLE_CHUNK = 180;
+const BLE_FAST_CHUNK = 240;   // without response: must fit in one packet (the dash's MTU is 247)
 
 /* Friendly labels and groups for the setting names the dash publishes.
  * Unknown names still show up (raw name, "Otros" group). */
@@ -876,8 +877,8 @@ function setConnected(on) {
   renderLive();
 }
 
-/* Bluetooth carries the settings and the live data; firmware, boot image and
- * DFU need the USB cable (SD drive, reconnect after a reboot). */
+/* Bluetooth carries the settings, the live data and the firmware (sendOverBle);
+ * the boot image and DFU need the USB cable. */
 const overBle = () => !!(state.port && state.port.ble);
 
 /* A Web Bluetooth device with the parts of SerialPort this app uses */
@@ -902,8 +903,26 @@ function blePort(device) {
     }
   }
 
+  /* One GATT write at a time: Web Bluetooth rejects a second one */
+  let writing = Promise.resolve();
+  function send(data, fast) {
+    const run = async () => {
+      const max = fast ? BLE_FAST_CHUNK : BLE_CHUNK;
+      for (let i = 0; i < data.length; i += max) {
+        const part = data.slice(i, i + max);
+        if (fast) await rx.writeValueWithoutResponse(part);
+        else await rx.writeValueWithResponse(part);
+      }
+    };
+    const p = writing.then(run, run);
+    writing = p.catch(() => {});
+    return p;
+  }
+
   const port = {
     ble: true,
+    device,
+    send,
     name: device.name || 'DashPRO',
     readable: null,
     writable: null,
@@ -920,11 +939,7 @@ function blePort(device) {
       });
       await tx.startNotifications();
       await pair();
-      port.writable = new WritableStream({
-        async write(data) {
-          for (let i = 0; i < data.length; i += BLE_CHUNK) await rx.writeValueWithResponse(data.slice(i, i + BLE_CHUNK));
-        },
-      });
+      port.writable = new WritableStream({ write: (data) => send(data, false) });
     },
     onGone() {
       if (input) { try { input.close(); } catch (_) {} input = null; }
@@ -979,6 +994,23 @@ async function reconnectGranted(timeoutMs) {
       } catch (_) {
         await disconnect();
       }
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return false;
+}
+
+/* The same over Bluetooth, for the device in use before the reboot */
+async function reconnectBle(device, timeoutMs) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const port = blePort(device);
+    try {
+      await openPort(port);
+      if (state.port === port) return true;
+    } catch (_) {
+      await disconnect();
+      await port.close();
     }
     await new Promise((r) => setTimeout(r, 2000));
   }
@@ -1067,6 +1099,7 @@ function onText(text) {
 
 function onLine(line) {
   if (line.startsWith('L ')) { onLive(line.slice(2)); return; }
+  if (state.onFrameReply && /^F(A \d+|N)$/.test(line)) { state.onFrameReply(line); return; }
   log(line);
   const w = state.waiter;
   if (!w) return;
@@ -2438,7 +2471,7 @@ async function openPackage(file) {
   }
 
   $('pkg-check').innerHTML = '<span style="color:var(--ok)">correcto</span>';
-  state.pkg = { file, version };
+  state.pkg = { file, version, codeSize, assetsSize };
   updateFwButton();
 }
 
@@ -2614,7 +2647,7 @@ async function useVersion(v) {
 
 function updateFwButton() {
   const caps = (state.info.caps || '').split(',');
-  $('btn-fw-update').disabled = !(state.pkg && state.port && caps.includes('fw') && !overBle() && !state.fwBusy && !state.bootBusy);
+  $('btn-fw-update').disabled = !(state.pkg && state.port && caps.includes(overBle() ? 'fwbt' : 'fw') && !state.fwBusy && !state.bootBusy);
   if ($('btn-fwv-use')) $('btn-fwv-use').disabled = fwv.busy || state.fwBusy;
 }
 
@@ -2641,7 +2674,7 @@ async function refreshFwInfo() {
   try {
     const st = parseKv(await command('FW STATUS?', { quiet: true }));
     $('fw-bank').textContent = st.bank || '—';
-    $('fw-boot').textContent = (BOOT_TEXT[st.boot] || st.boot || '—') + (overBle() ? ' · para actualizar conecta el USB' : '');
+    $('fw-boot').textContent = (BOOT_TEXT[st.boot] || st.boot || '—') + (overBle() && !caps.includes('fwbt') ? ' · para actualizar esta versión conecta el USB' : '');
     updateFwButton();
     return st;
   } catch (_) {
@@ -2678,9 +2711,249 @@ async function copyPackageToSd(file) {
   await w.close();
 }
 
+/* From the moment the dash has the whole package until the new firmware confirms
+ * itself. reconnect() resolves true once the dash is back. */
+async function followInstall(reconnect) {
+  let rebooting = false;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1000));
+    if (!state.port) { rebooting = true; break; }
+    let st;
+    try {
+      st = parseKv(await command('FW STATUS?', { quiet: true, timeout: 2000 }));
+    } catch (_) {
+      if (!state.port) { rebooting = true; break; }
+      continue;
+    }
+    if (st.state === 'error') throw new Error(st.msg || 'error en el dash');
+    fwStep(`${FW_STEP_TEXT[st.state] || st.state}… (${st.msg})`, Number(st.progress) || 0);
+    if (st.state === 'rebooting' || (overBle() && st.state === 'idle')) rebooting = true; // idle: it already restarted
+    // The Bluetooth module may outlive the dash's reboot: open it again anyway
+    if (rebooting && overBle()) { await sleep(2000); await disconnect(); break; }
+  }
+  if (!rebooting) return;
+
+  fwStep('El dash se está reiniciando. Si muestra "ACTUALIZANDO GRAFICOS", espera a que termine…', null);
+  if (!await reconnect()) throw new Error('el dash no volvió a conectarse; conéctalo a mano');
+
+  // The new firmware confirms itself after ~10 s of running
+  for (let i = 0; i < 20; i++) {
+    // A new version of the Bluetooth module's firmware is written after the reboot
+    if (!state.port && !await reconnect()) break;
+    const st = await refreshFwInfo();
+    if (st && st.boot !== 'pending') break;
+    fwStep('Esperando a que el firmware nuevo se confirme…', null);
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  const st = await refreshFwInfo();
+  if (st && st.boot === 'confirmed') {
+    fwStep(`Actualizado: versión ${state.info.fw}, banco ${st.bank}.`, null);
+    toast('Firmware actualizado');
+  } else {
+    fwStep(`Terminó con estado: ${BOOT_TEXT[st && st.boot] || '?'}.`, null);
+  }
+}
+
+/* ---------------- Firmware over Bluetooth ---------------- */
+
+/*
+ * The dash rebuilds the package on its SD card from what it has installed plus
+ * what is sent here, and then checks and installs it as usual (see fw_recv.h
+ * and fw_update.h in the firmware repo). The graphics are 97 % of a package
+ * and rarely change, so normally only the code travels.
+ */
+const FRAME_DATA = 2048;
+const FRAME_WINDOW = 4;          // frames on their way; the dash can hold them all
+const FRAME_TIMEOUT = 4000;
+const ASSET_BLOCK = 65536;
+const BLE_TYPICAL_RATE = 15000;  // bytes/s, only for the estimate before starting
+
+/* 02 <stuffed: offset, data, CRC-32> 0A. The link uses 01, 0A and 0D. */
+function encodeFwFrame(offset, data) {
+  const raw = new Uint8Array(data.length + 8);
+  const dv = new DataView(raw.buffer);
+  dv.setUint32(0, offset, true);
+  raw.set(data, 4);
+  dv.setUint32(data.length + 4, crc32(raw.subarray(0, data.length + 4)), true);
+  const out = new Uint8Array(raw.length * 2 + 2);
+  let n = 0;
+  out[n++] = 0x02;
+  for (const b of raw) {
+    if (b === 0x01 || b === 0x0A || b === 0x0D || b === 0x10) { out[n++] = 0x10; out[n++] = b ^ 0x40; }
+    else out[n++] = b;
+  }
+  out[n++] = 0x0A;
+  return out.slice(0, n);
+}
+
+const fmtLeft = (s) => s < 60 ? 'menos de 1 min' : `unos ${Math.round(s / 60)} min`;
+const fwStatus = async () => parseKv(await command('FW STATUS?', { quiet: true, timeout: 2000 }));
+
+/* Poll FW STATUS? until done(st) */
+async function waitFw(done, onStatus, timeoutMs) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    let st = null;
+    try {
+      st = await fwStatus();
+    } catch (err) {
+      if (!state.port) throw new Error('se perdió la conexión Bluetooth');
+    }
+    if (st && st.state === 'error') throw new Error(st.msg || 'error en el dash');
+    if (st && done(st)) return st;
+    if (st && onStatus) onStatus(st);
+    await sleep(500);
+  }
+  throw new Error('el dash tardó demasiado en responder');
+}
+
+/* Parts of the package file the dash lacks: {ranges: [[from, to]], assets} */
+async function planBleUpdate(pkg) {
+  const codePart = PKG_HEADER_SIZE + pkg.codeSize;
+  const ranges = [[0, codePart]];
+  if (!pkg.assetsSize) return { codePart, ranges, assets: 0 };
+
+  fwStep('Comparando los gráficos con los del dash…', 0);
+  await command('FW BLOCKS ' + pkg.assetsSize);
+  await waitFw((st) => st.state === 'hash_done',
+    (st) => fwStep('Comparando los gráficos con los del dash…', Number(st.progress) || 0), 120000);
+  const have = (await command('FW BLOCKS?', { quiet: true, timeout: 10000 })).join('').match(/.{8}/g) || [];
+  const blocks = Math.ceil(pkg.assetsSize / ASSET_BLOCK);
+  if (have.length !== blocks) throw new Error('la lista de gráficos del dash llegó incompleta');
+
+  for (let i = 0; i < blocks; i++) {
+    const from = codePart + i * ASSET_BLOCK;
+    const to = Math.min(from + ASSET_BLOCK, codePart + pkg.assetsSize);
+    const crc = crc32(new Uint8Array(await pkg.file.slice(from, to).arrayBuffer()));
+    if (crc !== parseInt(have[i], 16)) ranges.push([from, to]);
+  }
+  return { codePart, ranges, assets: ranges.length > 1 ? pkg.assetsSize : 0 };
+}
+
+async function sendRanges(file, ranges) {
+  const total = ranges.reduce((n, [a, b]) => n + b - a, 0);
+  const port = state.port;
+  const waiting = new Map();   // offset -> frame, in the order they were sent
+  const again = [];
+  let range = 0, pos = ranges[0][0];
+  let acked = 0, fast = true, faults = 0, silences = 0, lastAnswer = Date.now();
+  let wake = () => {};
+  const t0 = Date.now();
+
+  const lost = (offset) => { again.push(waiting.get(offset)); waiting.delete(offset); };
+  const fault = () => { if (++faults >= 3) fast = false; }; // some phones drop writes without response
+
+  state.onFrameReply = (line) => {
+    lastAnswer = Date.now();
+    if (line === 'FN') {
+      fault();
+    } else {
+      const offset = Number(line.slice(3));
+      if (waiting.has(offset)) {
+        silences = 0;
+        // Answers keep the order: whatever was sent before this one got lost
+        for (const o of [...waiting.keys()]) {
+          if (o === offset) break;
+          lost(o);
+        }
+        acked += waiting.get(offset).size;
+        waiting.delete(offset);
+        const left = (total - acked) * (Date.now() - t0) / acked / 1000;
+        fwStep(`Enviando… ${kb(acked)} de ${kb(total)}` + (acked > 100000 ? `, faltan ${fmtLeft(left)}` : ''),
+          Math.round(acked * 100 / total));
+      }
+    }
+    wake();
+  };
+
+  try {
+    while (acked < total) {
+      if (state.port !== port) throw new Error('se perdió la conexión Bluetooth');
+      let frame = null;
+      if (waiting.size < FRAME_WINDOW) {
+        if (again.length) {
+          frame = again.shift();
+        } else if (range < ranges.length) {
+          const to = Math.min(pos + FRAME_DATA, ranges[range][1]);
+          const data = new Uint8Array(await file.slice(pos, to).arrayBuffer());
+          frame = { offset: pos, size: data.length, bytes: encodeFwFrame(pos, data) };
+          pos = to;
+          if (pos === ranges[range][1] && ++range < ranges.length) pos = ranges[range][0];
+        }
+      }
+      if (frame) {
+        if (!waiting.size) lastAnswer = Date.now();
+        waiting.set(frame.offset, frame);
+        try {
+          await port.send(frame.bytes, fast);
+        } catch (err) {
+          if (state.port !== port || !port.device.gatt.connected) throw new Error('se perdió la conexión Bluetooth');
+          fault();
+          await sleep(100);
+          await port.send(new Uint8Array([0x0A]), false); // close the frame that was cut
+        }
+        continue;
+      }
+      await Promise.race([new Promise((r) => { wake = r; }), sleep(500)]);
+      if (waiting.size && Date.now() - lastAnswer > FRAME_TIMEOUT) {
+        if (++silences > 8) throw new Error('el dash dejó de responder');
+        fault();
+        await port.send(new Uint8Array([0x0A]), false);
+        const st = await fwStatus().catch(() => null);
+        if (st && st.state !== 'receiving') throw new Error(st.msg || 'el dash canceló el envío');
+        for (const o of [...waiting.keys()]) lost(o);
+        lastAnswer = Date.now();
+      }
+    }
+  } finally {
+    state.onFrameReply = null;
+  }
+}
+
+async function updateOverBle(pkg) {
+  const device = state.port.device;
+  let lock = null;
+  let receiving = false;
+
+  state.fwBusy = true;
+  updateFwButton();
+  try {
+    await stopLive();
+    const plan = await planBleUpdate(pkg);
+    const total = plan.ranges.reduce((n, [a, b]) => n + b - a, 0);
+    const time = fmtLeft(total / BLE_TYPICAL_RATE + (plan.assets ? 60 : 0));
+    fwStep('—', null);
+    if (!confirm(`¿Actualizar el dash a la versión ${pkg.version} por Bluetooth? ` +
+        (plan.assets ? `También cambian los gráficos: hay que enviar ${mb(total)} y puede tardar ${time}. Con el cable USB es más rápido. `
+          : `Se envían ${mb(total)}, ${time}. `) +
+        'Deja el celular cerca con esta página abierta y no apagues el dash.')) return;
+
+    // A phone that turns its screen off pauses the page
+    try { lock = await navigator.wakeLock.request('screen'); } catch (_) {}
+
+    await command(`FW RECV ${plan.codePart} ${plan.assets} ${total}`);
+    receiving = true;
+    await waitFw((st) => st.state === 'receiving' && st.msg === 'ready',
+      (st) => fwStep('El dash está preparando la SD…', Number(st.progress) || 0), 10 * 60 * 1000);
+    await sendRanges(pkg.file, plan.ranges);
+    await command('FW RECV END');
+    receiving = false;
+    await followInstall(() => reconnectBle(device, 15 * 60 * 1000));
+  } catch (err) {
+    if (receiving && state.port) await command('FW RECV CANCEL', { quiet: true }).catch(() => {});
+    fwStep('Error: ' + err.message, null);
+    toast('La actualización no se completó: ' + err.message);
+  } finally {
+    if (lock) lock.release().catch(() => {});
+    state.fwBusy = false;
+    updateFwButton();
+  }
+}
+
 async function updateFirmware() {
   const pkg = state.pkg;
   if (!pkg) return;
+  if (overBle()) { await updateOverBle(pkg); return; }
   if (!state.sdDir) {
     toast('Elige la unidad SD del dash (la raíz, p. ej. G:)');
     await pickSd();
@@ -2698,41 +2971,7 @@ async function updateFirmware() {
     await new Promise((r) => setTimeout(r, 3000));
 
     await command('FW STAGE ' + PKG_SD_NAME);
-    let rebooting = false;
-    for (;;) {
-      await new Promise((r) => setTimeout(r, 1000));
-      if (!state.port) { rebooting = true; break; }
-      let st;
-      try {
-        st = parseKv(await command('FW STATUS?', { quiet: true, timeout: 2000 }));
-      } catch (_) {
-        if (!state.port) { rebooting = true; break; }
-        continue;
-      }
-      if (st.state === 'error') throw new Error(st.msg || 'error en el dash');
-      fwStep(`${FW_STEP_TEXT[st.state] || st.state}… (${st.msg})`, Number(st.progress) || 0);
-      if (st.state === 'rebooting') rebooting = true;
-    }
-    if (!rebooting) return;
-
-    fwStep('El dash se está reiniciando. Si muestra "ACTUALIZANDO GRAFICOS", espera a que termine…', null);
-    const back = await reconnectGranted(15 * 60 * 1000);
-    if (!back) throw new Error('el dash no volvió a conectarse; revisa el cable y conéctalo a mano');
-
-    // The new firmware confirms itself after ~10 s of running
-    for (let i = 0; i < 20; i++) {
-      const st = await refreshFwInfo();
-      if (st && st.boot !== 'pending') break;
-      fwStep('Esperando a que el firmware nuevo se confirme…', null);
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-    const st = await refreshFwInfo();
-    if (st && st.boot === 'confirmed') {
-      fwStep(`Actualizado: versión ${state.info.fw}, banco ${st.bank}.`, null);
-      toast('Firmware actualizado');
-    } else {
-      fwStep(`Terminó con estado: ${BOOT_TEXT[st && st.boot] || '?'}.`, null);
-    }
+    await followInstall(() => reconnectGranted(15 * 60 * 1000));
   } catch (err) {
     fwStep('Error: ' + err.message, null);
     toast('La actualización no se completó: ' + err.message);
@@ -3390,7 +3629,8 @@ function init() {
   }
   if (!('showDirectoryPicker' in window)) {
     $('btn-sd-pick').disabled = true;
-    $('sd-info').textContent = 'Este navegador no permite acceder a carpetas; usa Chrome o Edge.';
+    $('sd-info').textContent = 'Este navegador no puede abrir la SD del dash. Hazlo desde un PC con Chrome o Edge y el cable USB.';
+    fwStep('Elige una versión o abre un paquete, conéctate por Bluetooth y toca Actualizar firmware. Si el dash tiene una versión que aún no lo permite, actualízalo esta vez desde un PC con el cable USB.', null);
   }
 
   for (const b of $('tabs').children) b.onclick = () => showPage(b.dataset.page);

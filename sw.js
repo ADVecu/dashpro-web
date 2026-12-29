@@ -2,7 +2,7 @@
  * Service worker: makes the app open offline and update itself.
  * Bump CACHE_VERSION on every release so clients pick up the new files.
  */
-const CACHE_VERSION = 'dashpro-v13';
+const CACHE_VERSION = 'dashpro-v15';
 const APP_SHELL = [
   './',
   './index.html',
