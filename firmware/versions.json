@@ -14,7 +14,7 @@
           "Brillo de noche por el sensor de luz de la entrada analógica.",
           "Compartir las entradas con rusEFI por CAN: con el script `adv_dash.lua` en la ECU, la analógica y la velocidad llegan como sensores y IN1 como clutch, freno, AC o torque reduction. Requiere cargar el `adv_dash.lua` nuevo y activar `luaCanRxWorkaround` en TunerStudio.",
           "Telemetría en vivo con los valores de las entradas auxiliares.",
-          "Experimental: el dash detecta el módulo inalámbrico ESP32-C3 de la placa REV-D y ofrece Bluetooth (BLE). Sin el módulo no cambia nada. Aún no se ha probado con la placa."
+          "Experimental: el dash detecta el módulo inalámbrico ESP32-C3 de la placa REV-D y ofrece Bluetooth (BLE). Sin el módulo no cambia nada. La detección ya se probó; la conexión desde el celular todavía no. Por ahora el Bluetooth no pide clave: cualquiera que esté cerca puede conectarse y cambiar ajustes."
         ],
         "Corregido": [
           "Los botones Engine 2 y Engine 3 estaban cruzados. Después de actualizar, si usabas el mapa 2 o 3, elígelo otra vez.",
