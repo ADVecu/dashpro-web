@@ -412,6 +412,7 @@
   <div class="status"><div class="dot" id="dot"></div><span id="status-text">Desconectado</span></div>
   <button id="btn-install" hidden>Instalar app</button>
   <button class="primary" id="btn-connect">Conectar</button>
+  <button id="btn-ble" title="Conectar por Bluetooth" hidden>Bluetooth</button>
   <button id="btn-disconnect" disabled hidden>Desconectar</button>
 </header>
 
@@ -430,7 +431,7 @@
 </div>
 
 <div class="banner" id="unsupported">
-  Este navegador no soporta Web Serial. Abre la app en <b>Chrome</b> o <b>Edge</b>.
+  Este navegador no puede conectarse al dash. Abre la app en <b>Chrome</b> o <b>Edge</b>, en un computador o en Android (en iPhone no es posible).
 </div>
 
 <!-- Summary -->
@@ -443,7 +444,8 @@
         <dt>Firmware</dt><dd id="dev-fw">—</dd>
         <dt>Protocolo</dt><dd id="dev-proto">—</dd>
         <dt>Número de serie</dt><dd id="dev-serial">—</dd>
-        <dt>USB</dt><dd id="dev-usb">—</dd>
+        <dt>Conexión</dt><dd id="dev-usb">—</dd>
+        <dt>Módulo Bluetooth</dt><dd id="dev-radio">—</dd>
       </dl>
     </section>
 
@@ -692,6 +694,12 @@
 /* USB IDs of the dash (development VID; PID 0x4001 = CDC only, 0x4002 = CDC + SD) */
 const DASH_FILTERS = [{ usbVendorId: 0xCAFE }];
 
+/* Bluetooth module (ESP32): the same protocol over a Nordic-UART-like service */
+const BLE_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const BLE_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const BLE_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const BLE_CHUNK = 180;
+
 /* Friendly labels and groups for the setting names the dash publishes.
  * Unknown names still show up (raw name, "Otros" group). */
 const SETTING_INFO = {
@@ -843,15 +851,18 @@ function setConnected(on) {
   $('status-text').textContent = on ? 'Conectado' : 'Desconectado';
   $('btn-connect').disabled = on;
   $('btn-disconnect').disabled = !on;
-  $('btn-connect').hidden = on;
+  $('btn-connect').hidden = on || !('serial' in navigator);
+  $('btn-ble').hidden = on || !navigator.bluetooth;
+  $('btn-ble').disabled = on;
   $('btn-disconnect').hidden = !on;
   updateBootButtons();
   for (const id of ['btn-mem', 'btn-time-sync', 'btn-trip1', 'btn-trip2',
                     'btn-dfu', 'btn-reload', 'btn-export', 'btn-import', 'btn-defaults']) {
     $(id).disabled = !on;
   }
+  if (overBle()) $('btn-dfu').disabled = true;
   if (!on) {
-    for (const id of ['dev-product', 'dev-fw', 'dev-proto', 'dev-serial', 'dev-usb', 'time-dash']) $(id).textContent = '—';
+    for (const id of ['dev-radio', 'dev-product', 'dev-fw', 'dev-proto', 'dev-serial', 'dev-usb', 'time-dash']) $(id).textContent = '—';
     $('mem-body').innerHTML = '<span class="muted">Conecta el dash para ver la memoria.</span>';
     $('trip-body').textContent = '—';
     state.schema = [];
@@ -863,6 +874,85 @@ function setConnected(on) {
   }
   renderSettings();
   renderLive();
+}
+
+/* Bluetooth carries the settings and the live data; firmware, boot image and
+ * DFU need the USB cable (SD drive, reconnect after a reboot). */
+const overBle = () => !!(state.port && state.port.ble);
+
+/* A Web Bluetooth device with the parts of SerialPort this app uses */
+function blePort(device) {
+  let rx = null, input = null;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /* Writing needs a paired device: the first write makes the system ask for the
+   * code shown on the dash. Some systems fail that write and pair meanwhile. */
+  async function pair() {
+    const t0 = Date.now();
+    for (;;) {
+      try {
+        await rx.writeValueWithResponse(new TextEncoder().encode('\n'));
+        return;
+      } catch (err) {
+        if (!device.gatt.connected || Date.now() - t0 > 60000) {
+          throw new Error('el dash no aceptó este dispositivo. En el dash abre Ajustes › Sistema › Bluetooth › Vincular, conéctate otra vez y escribe el código');
+        }
+        await wait(1500);
+      }
+    }
+  }
+
+  const port = {
+    ble: true,
+    name: device.name || 'DashPRO',
+    readable: null,
+    writable: null,
+    async open() {
+      device.addEventListener('gattserverdisconnected', port.onGone);
+      const gatt = await device.gatt.connect();
+      const service = await gatt.getPrimaryService(BLE_SERVICE);
+      rx = await service.getCharacteristic(BLE_RX);
+      const tx = await service.getCharacteristic(BLE_TX);
+      port.readable = new ReadableStream({ start(c) { input = c; }, cancel() { input = null; } });
+      tx.addEventListener('characteristicvaluechanged', (e) => {
+        const v = e.target.value;
+        if (input) input.enqueue(new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)));
+      });
+      await tx.startNotifications();
+      await pair();
+      port.writable = new WritableStream({
+        async write(data) {
+          for (let i = 0; i < data.length; i += BLE_CHUNK) await rx.writeValueWithResponse(data.slice(i, i + BLE_CHUNK));
+        },
+      });
+    },
+    onGone() {
+      if (input) { try { input.close(); } catch (_) {} input = null; }
+    },
+    async close() {
+      device.removeEventListener('gattserverdisconnected', port.onGone);
+      port.onGone();
+      if (device.gatt.connected) device.gatt.disconnect();
+    },
+  };
+  return port;
+}
+
+async function connectBle() {
+  let port = null;
+  $('btn-ble').disabled = true;
+  try {
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'DashPRO' }], optionalServices: [BLE_SERVICE],
+    });
+    port = blePort(device);
+    $('status-text').textContent = 'Conectando…';
+    await openPort(port);
+  } catch (err) {
+    if (err.name !== 'NotFoundError') toast('Error al conectar: ' + err.message);
+    if (port && state.port !== port) await port.close();
+    await disconnect();
+  }
 }
 
 async function connect() {
@@ -903,13 +993,18 @@ async function openPort(port) {
     state.lineBuf = '';
     setConnected(true);
 
-    const info = port.getInfo();
-    $('dev-usb').textContent = `VID ${hex4(info.usbVendorId)} · PID ${hex4(info.usbProductId)}`;
+    if (port.ble) {
+      $('dev-usb').textContent = `Bluetooth · ${port.name}`;
+    } else {
+      const info = port.getInfo();
+      $('dev-usb').textContent = `USB · VID ${hex4(info.usbVendorId)} · PID ${hex4(info.usbProductId)}`;
+    }
     log('Puerto abierto', 'sys');
 
     readLoop(port);
     await loadInfo();
     if (state.proto >= 1) {
+      await refreshRadio();
       await refreshTime();
       await refreshTrips();
       if (isDev()) await refreshMemory();
@@ -996,6 +1091,7 @@ const oneLine = () => true;
 function command(cmd, { isDone = untilEnd, timeout = 2500, quiet = false } = {}) {
   const run = async () => {
     if (!state.writer) throw new Error('no conectado');
+    if (overBle()) timeout *= 3;
     const reply = new Promise((resolve, reject) => {
       state.waiter = {
         lines: [], isDone, resolve, reject,
@@ -1043,6 +1139,22 @@ async function loadInfo() {
     } catch (err) {
       toast('El dash no responde: ' + err.message);
     }
+  }
+}
+
+/* The wireless module, on dashes that have one */
+async function refreshRadio() {
+  if (!(state.info.caps || '').split(',').includes('radio')) {
+    $('dev-radio').textContent = 'no detectado';
+    return;
+  }
+  try {
+    const r = parseKv(await command('RADIO?', { quiet: true }));
+    const n = Number(r.paired);
+    $('dev-radio').textContent = [r.name, r.fw && 'v' + r.fw,
+      r.paired != null && (n === 1 ? '1 dispositivo vinculado' : `${n} dispositivos vinculados`)].filter(Boolean).join(' · ') || '—';
+  } catch (_) {
+    $('dev-radio').textContent = '—';
   }
 }
 
@@ -2502,7 +2614,7 @@ async function useVersion(v) {
 
 function updateFwButton() {
   const caps = (state.info.caps || '').split(',');
-  $('btn-fw-update').disabled = !(state.pkg && state.port && caps.includes('fw') && !state.fwBusy && !state.bootBusy);
+  $('btn-fw-update').disabled = !(state.pkg && state.port && caps.includes('fw') && !overBle() && !state.fwBusy && !state.bootBusy);
   if ($('btn-fwv-use')) $('btn-fwv-use').disabled = fwv.busy || state.fwBusy;
 }
 
@@ -2529,7 +2641,7 @@ async function refreshFwInfo() {
   try {
     const st = parseKv(await command('FW STATUS?', { quiet: true }));
     $('fw-bank').textContent = st.bank || '—';
-    $('fw-boot').textContent = BOOT_TEXT[st.boot] || st.boot || '—';
+    $('fw-boot').textContent = (BOOT_TEXT[st.boot] || st.boot || '—') + (overBle() ? ' · para actualizar conecta el USB' : '');
     updateFwButton();
     return st;
   } catch (_) {
@@ -3052,7 +3164,7 @@ function bootCaps() {
 }
 
 function updateBootButtons() {
-  const ready = state.port && bootCaps() && !state.bootBusy && !state.fwBusy;
+  const ready = state.port && bootCaps() && !overBle() && !state.bootBusy && !state.fwBusy;
   $('btn-boot-install').disabled = !(ready && state.bootOut);
   $('btn-boot-clear').disabled = !ready;
   $('btn-boot-download').disabled = !state.bootOut;
@@ -3071,9 +3183,9 @@ async function refreshBootInfo() {
   try {
     const st = parseKv(await command('BOOT STATUS?', { quiet: true }));
     const m = (st.installed || '').match(/^(\d+)x(\d+),(\w+),(\d+) frames,(\d+) bytes$/);
-    $('boot-installed').textContent = st.installed === 'none' ? 'ninguna (animación original)'
+    $('boot-installed').textContent = (overBle() ? 'para cambiarla conecta el USB · ' : '') + (st.installed === 'none' ? 'ninguna (animación original)'
       : m ? `${m[1]}×${m[2]} · ${BOOT_FMT_NAMES[m[3]] || m[3]} · ${m[4]} cuadro${m[4] === '1' ? '' : 's'} · ${mb(Number(m[5]))}`
-      : (st.installed || '—');
+      : (st.installed || '—'));
     updateBootButtons();
     return st;
   } catch (_) {
@@ -3267,9 +3379,14 @@ function showPage(page) {
 
 function init() {
   const hasSerial = 'serial' in navigator;
-  if (!hasSerial) {
+  const hasBle = !!navigator.bluetooth;
+  $('btn-ble').hidden = !hasBle;
+  if (!hasSerial && !hasBle) {
     $('unsupported').style.display = 'block';
     $('btn-connect').disabled = true;
+  } else if (!hasSerial) { // Android: Bluetooth only
+    $('btn-connect').hidden = true;
+    $('btn-ble').classList.add('primary');
   }
   if (!('showDirectoryPicker' in window)) {
     $('btn-sd-pick').disabled = true;
@@ -3284,6 +3401,7 @@ function init() {
   setDevMode(prefs.get('devMode') === '1');
   $('dev-toggle').onchange = (e) => setDevMode(e.target.checked);
   $('btn-connect').onclick = connect;
+  $('btn-ble').onclick = connectBle;
   $('btn-disconnect').onclick = disconnect;
   $('btn-mem').onclick = refreshMemory;
   $('btn-time-sync').onclick = syncTime;
@@ -3365,7 +3483,7 @@ function init() {
   window.addEventListener('beforeunload', (e) => {
     if (state.dirty.size) { e.preventDefault(); e.returnValue = ''; }
   });
-  log('Listo. Conecta el dash por USB y pulsa Conectar.', 'sys');
+  log('Listo. Conecta el dash por USB y pulsa Conectar, o usa Bluetooth si tiene el módulo.', 'sys');
   initPwa();
 }
 
