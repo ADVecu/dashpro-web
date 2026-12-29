@@ -1,6 +1,6 @@
 # DashPRO Config
 
-Browser app to connect to the DashPRO over USB (Web Serial + SD drive access).
+Browser app to connect to the DashPRO over USB (Web Serial + SD drive access) or, on dashes with the ESP32 module, over Bluetooth.
 
 ## Run locally
 
@@ -11,6 +11,12 @@ python -m http.server 8000
 Then open `http://localhost:8000` in Chrome or Edge, plug in the dash and click **Conectar**.
 
 Close other programs that have the dash's COM port open first; only one program can use it at a time.
+
+## Bluetooth
+
+**Bluetooth** connects without the cable (Web Bluetooth: Chrome or Edge on a computer or Android; iPhone browsers do not have it). The first time, open Ajustes › Sistema › Bluetooth › Vincular on the dash and type the six-digit code it shows when the system asks for it. If the system never asks, pair `DashPRO-XXXX` from its own Bluetooth settings while the code is on screen, then connect here.
+
+Settings, trips, time and En vivo work the same. Firmware, the boot image and DFU still need the USB cable. `blePort()` in `index.html` gives the Bluetooth device the parts of `SerialPort` the app uses, so the rest of the page does not care how it is connected.
 
 ## Install
 
