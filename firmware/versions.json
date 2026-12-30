@@ -4,8 +4,8 @@
       "version": "1.2.0",
       "date": "2026-12-29",
       "file": "dashpro_1.2.0.dashfw",
-      "size": 43584740,
-      "sha256": "ffeed9cf21c8040740e6d22fc146b6e8ddb687979ea9a9ff9a3c9cbd32f98431",
+      "size": 43584692,
+      "sha256": "482c91196c4a6e0ced1093096ac3fca8351819be18c7108653aaf6092165d26a",
       "summary": "Entradas auxiliares (interruptor, sensor de velocidad, sensor analógico o de luz) que también se comparten con rusEFI, y arreglo del cambio de mapa Engine 2/3.",
       "changes": {
         "Nuevo": [
@@ -14,7 +14,7 @@
           "Brillo de noche por el sensor de luz de la entrada analógica.",
           "Compartir las entradas con rusEFI por CAN: con el script `adv_dash.lua` en la ECU, la analógica y la velocidad llegan como sensores y IN1 como clutch, freno, AC o torque reduction. Requiere cargar el `adv_dash.lua` nuevo y activar `luaCanRxWorkaround` en TunerStudio.",
           "Telemetría en vivo con los valores de las entradas auxiliares.",
-          "Experimental: el dash detecta el módulo inalámbrico ESP32-C3 de la placa REV-D y ofrece Bluetooth (BLE). Sin el módulo no cambia nada. La detección ya se probó; la conexión desde el celular todavía no. Por ahora el Bluetooth no pide clave: cualquiera que esté cerca puede conectarse y cambiar ajustes."
+          "El dash detecta si la placa trae el módulo inalámbrico ESP32-C3 (placa REV-D). Sin el módulo no cambia nada. La conexión por Bluetooth llega en una versión siguiente."
         ],
         "Corregido": [
           "Los botones Engine 2 y Engine 3 estaban cruzados. Después de actualizar, si usabas el mapa 2 o 3, elígelo otra vez.",
