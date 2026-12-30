@@ -2479,7 +2479,7 @@ async function openPackage(file) {
   }
 
   $('pkg-check').innerHTML = '<span style="color:var(--ok)">correcto</span>';
-  state.pkg = { file, version, codeSize, assetsSize };
+  state.pkg = { file, version, codeSize, assetsSize, assetsSha };
   updateFwButton();
 }
 
@@ -2826,32 +2826,65 @@ async function planBleUpdate(pkg) {
   const ranges = [[0, codePart]];
   if (!pkg.assetsSize) return { codePart, ranges, assets: 0 };
 
+  const checking = 'Paso 1 de 3: el dash está revisando sus gráficos…';
+  const hashed = () => waitFw((st) => st.state === 'hash_done',
+    (st) => fwStep(checking, Number(st.progress) || 0), 120000);
+
+  // Same graphics, the usual case: one SHA-256 settles it. 1.2.0-beta.11 and
+  // older do not have the command and go on with the block list.
+  fwStep(checking, null);
+  try {
+    await command('FW ASSETS ' + pkg.assetsSize);
+    await hashed();
+    if ((await command('FW ASSETS?', { quiet: true })).join('') === pkg.assetsSha) return { codePart, ranges, assets: 0 };
+  } catch (err) {
+    if (!state.port) throw err;
+  }
+
   const blocks = Math.ceil(pkg.assetsSize / ASSET_BLOCK);
   const list = async (count) => {
-    fwStep('Paso 1 de 3: el dash está revisando sus gráficos…', 0);
+    fwStep(checking, 0);
     await command('FW BLOCKS ' + Math.min(count * ASSET_BLOCK, pkg.assetsSize));
-    await waitFw((st) => st.state === 'hash_done',
-      (st) => fwStep('Paso 1 de 3: el dash está revisando sus gráficos…', Number(st.progress) || 0), 120000);
+    await hashed();
     const lines = await command('FW BLOCKS?', { quiet: true, timeout: 10000 });
     const crcs = lines.join('').match(/^([0-9A-F]{8})+$/) ? lines.join('').match(/.{8}/g) : [];
     return crcs.length === count ? crcs : null;
   };
-  let have = state.info.fw === '1.2.0-beta.9' ? null : await list(blocks);
-  const partial = !have && blocks > LIST_SAFE;
-  if (partial) {
-    // 1.2.0-beta.9 sends the list faster than Bluetooth takes it and its end gets
-    // lost. A shorter one arrives whole; the dash checks the rest itself (SHA-256)
-    // before it installs anything.
-    have = await list(LIST_SAFE);
-  }
-  if (!have) throw new Error('la lista de gráficos del dash llegó incompleta; acerca el celular e inténtalo de nuevo');
 
+  // The phone works on the package while the dash works on its graphics
+  let stop = false, listed = false;
+  const ours = (async () => {
+    const crcs = [];
+    for (let i = 0; i < blocks && !stop; i++) {
+      const from = codePart + i * ASSET_BLOCK;
+      const to = Math.min(from + ASSET_BLOCK, codePart + pkg.assetsSize);
+      crcs.push(crc32(new Uint8Array(await pkg.file.slice(from, to).arrayBuffer())));
+      if (listed && i % 8 === 0) fwStep('Paso 2 de 3: comparando con el paquete…', Math.round(i * 100 / blocks));
+    }
+    return crcs;
+  })();
+  ours.catch(() => {}); // reported where it is awaited
+
+  let have, partial;
+  try {
+    have = state.info.fw === '1.2.0-beta.9' ? null : await list(blocks);
+    partial = !have && blocks > LIST_SAFE;
+    if (partial) {
+      // 1.2.0-beta.9 sends the list faster than Bluetooth takes it and its end gets
+      // lost. A shorter one arrives whole; the dash checks the rest itself (SHA-256)
+      // before it installs anything.
+      have = await list(LIST_SAFE);
+    }
+    if (!have) throw new Error('la lista de gráficos del dash llegó incompleta; acerca el celular e inténtalo de nuevo');
+  } catch (err) {
+    stop = true;
+    throw err;
+  }
+  listed = true;
+  const crcs = await ours;
   for (let i = 0; i < have.length; i++) {
     const from = codePart + i * ASSET_BLOCK;
-    const to = Math.min(from + ASSET_BLOCK, codePart + pkg.assetsSize);
-    if (i % 8 === 0) fwStep('Paso 2 de 3: comparando con el paquete…', Math.round(i * 100 / have.length));
-    const crc = crc32(new Uint8Array(await pkg.file.slice(from, to).arrayBuffer()));
-    if (crc !== parseInt(have[i], 16)) ranges.push([from, to]);
+    if (crcs[i] !== parseInt(have[i], 16)) ranges.push([from, Math.min(from + ASSET_BLOCK, codePart + pkg.assetsSize)]);
   }
   if (partial && ranges.length > 1) {
     throw new Error('esta versión cambia los gráficos y el firmware instalado no puede recibirlos por Bluetooth; actualiza esta vez con el cable USB');
