@@ -699,7 +699,6 @@ const BLE_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 const BLE_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 const BLE_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 const BLE_CHUNK = 180;
-const BLE_FAST_CHUNK = 240;   // without response: must fit in one packet (the dash's MTU is 247)
 
 /* Friendly labels and groups for the setting names the dash publishes.
  * Unknown names still show up (raw name, "Otros" group). */
@@ -905,13 +904,20 @@ function blePort(device) {
 
   /* One GATT write at a time: Web Bluetooth rejects a second one */
   let writing = Promise.resolve();
-  function send(data, fast) {
+  function send(data, max = BLE_CHUNK, fast = false, retries = 0) {
     const run = async () => {
-      const max = fast ? BLE_FAST_CHUNK : BLE_CHUNK;
       for (let i = 0; i < data.length; i += max) {
         const part = data.slice(i, i + max);
-        if (fast) await rx.writeValueWithoutResponse(part);
-        else await rx.writeValueWithResponse(part);
+        for (let n = 0; ; n++) {
+          try {
+            if (fast) await rx.writeValueWithoutResponse(part);
+            else await rx.writeValueWithResponse(part);
+            break;
+          } catch (err) { // the phone's queue may be full for a moment
+            if (n >= retries || !device.gatt.connected) throw err;
+            await wait(50 << n);
+          }
+        }
       }
     };
     const p = writing.then(run, run);
@@ -939,7 +945,8 @@ function blePort(device) {
       });
       await tx.startNotifications();
       await pair();
-      port.writable = new WritableStream({ write: (data) => send(data, false) });
+      // Not a WritableStream: one failed write would leave it unusable
+      port.writable = { getWriter: () => ({ write: (data) => send(data, BLE_CHUNK, false, 4), releaseLock() {} }) };
     },
     onGone() {
       if (input) { try { input.close(); } catch (_) {} input = null; }
@@ -2766,6 +2773,10 @@ async function followInstall(reconnect) {
 const FRAME_DATA = 2048;
 const FRAME_WINDOW = 4;          // frames on their way; the dash can hold them all
 const FRAME_TIMEOUT = 4000;
+const FRAME_GIVE_UP = 25000;     // the dash drops the transfer after 30 s without data
+/* Ways to write a frame, tried in order when the phone fails: without response
+ * it must fit in one packet (the module takes 244 at most) */
+const SEND_MODES = [{ max: 240, fast: true }, { max: 180, fast: false }, { max: 20, fast: false }];
 const ASSET_BLOCK = 65536;
 const LIST_SAFE = 384;           // block CRCs that fit in the Bluetooth module's buffer
 const BLE_TYPICAL_RATE = 15000;  // bytes/s, only for the estimate before starting
@@ -2817,15 +2828,15 @@ async function planBleUpdate(pkg) {
 
   const blocks = Math.ceil(pkg.assetsSize / ASSET_BLOCK);
   const list = async (count) => {
-    fwStep('Comparando los gráficos con los del dash…', 0);
+    fwStep('Paso 1 de 3: el dash está revisando sus gráficos…', 0);
     await command('FW BLOCKS ' + Math.min(count * ASSET_BLOCK, pkg.assetsSize));
     await waitFw((st) => st.state === 'hash_done',
-      (st) => fwStep('Comparando los gráficos con los del dash…', Number(st.progress) || 0), 120000);
+      (st) => fwStep('Paso 1 de 3: el dash está revisando sus gráficos…', Number(st.progress) || 0), 120000);
     const lines = await command('FW BLOCKS?', { quiet: true, timeout: 10000 });
     const crcs = lines.join('').match(/^([0-9A-F]{8})+$/) ? lines.join('').match(/.{8}/g) : [];
     return crcs.length === count ? crcs : null;
   };
-  let have = await list(blocks);
+  let have = state.info.fw === '1.2.0-beta.9' ? null : await list(blocks);
   const partial = !have && blocks > LIST_SAFE;
   if (partial) {
     // 1.2.0-beta.9 sends the list faster than Bluetooth takes it and its end gets
@@ -2838,6 +2849,7 @@ async function planBleUpdate(pkg) {
   for (let i = 0; i < have.length; i++) {
     const from = codePart + i * ASSET_BLOCK;
     const to = Math.min(from + ASSET_BLOCK, codePart + pkg.assetsSize);
+    if (i % 8 === 0) fwStep('Paso 2 de 3: comparando con el paquete…', Math.round(i * 100 / have.length));
     const crc = crc32(new Uint8Array(await pkg.file.slice(from, to).arrayBuffer()));
     if (crc !== parseInt(have[i], 16)) ranges.push([from, to]);
   }
@@ -2852,13 +2864,30 @@ async function sendRanges(file, ranges) {
   const port = state.port;
   const waiting = new Map();   // offset -> frame, in the order they were sent
   const again = [];
-  let range = 0, pos = ranges[0][0];
-  let acked = 0, fast = true, faults = 0, silences = 0, lastAnswer = Date.now();
+  let range = 0, pos = ranges[0][0], part = null;
+  let acked = 0, mode = 0, faults = 0, lastAnswer = Date.now(), lastAck = Date.now(), lastError = '';
   let wake = () => {};
   const t0 = Date.now();
 
   const lost = (offset) => { again.push(waiting.get(offset)); waiting.delete(offset); };
-  const fault = () => { if (++faults >= 3) fast = false; }; // some phones drop writes without response
+  /* Three failures in a row: a slower way of writing */
+  const fault = () => {
+    if (++faults >= 3 && mode < SEND_MODES.length - 1) { mode++; faults = 0; }
+  };
+  const checkLink = () => {
+    if (state.port !== port || !port.device.gatt.connected) throw new Error('se perdió la conexión Bluetooth');
+    if (Date.now() - lastAck > FRAME_GIVE_UP) {
+      throw new Error(`el envío se detuvo en ${kb(acked)} (modo ${mode + 1}${lastError ? ', ' + lastError : ''})`);
+    }
+  };
+  /* The phone's Bluetooth queue may be full for a moment: insist */
+  const endLine = async () => {
+    for (let wait = 100; ; wait = Math.min(wait * 2, 1000)) {
+      checkLink();
+      await sleep(wait);
+      try { await port.send(new Uint8Array([0x0A])); return; } catch (err) { lastError = err.message; }
+    }
+  };
 
   state.onFrameReply = (line) => {
     lastAnswer = Date.now();
@@ -2867,7 +2896,8 @@ async function sendRanges(file, ranges) {
     } else {
       const offset = Number(line.slice(3));
       if (waiting.has(offset)) {
-        silences = 0;
+        faults = 0;
+        lastAck = Date.now();
         // Answers keep the order: whatever was sent before this one got lost
         for (const o of [...waiting.keys()]) {
           if (o === offset) break;
@@ -2876,7 +2906,7 @@ async function sendRanges(file, ranges) {
         acked += waiting.get(offset).size;
         waiting.delete(offset);
         const left = (total - acked) * (Date.now() - t0) / acked / 1000;
-        fwStep(`Enviando… ${kb(acked)} de ${kb(total)}` + (acked > 100000 ? `, faltan ${fmtLeft(left)}` : ''),
+        fwStep(`Paso 3 de 3: enviando… ${kb(acked)} de ${kb(total)}` + (acked > 100000 ? `, faltan ${fmtLeft(left)}` : ''),
           Math.round(acked * 100 / total));
       }
     }
@@ -2885,14 +2915,16 @@ async function sendRanges(file, ranges) {
 
   try {
     while (acked < total) {
-      if (state.port !== port) throw new Error('se perdió la conexión Bluetooth');
+      checkLink();
       let frame = null;
       if (waiting.size < FRAME_WINDOW) {
         if (again.length) {
           frame = again.shift();
         } else if (range < ranges.length) {
-          const to = Math.min(pos + FRAME_DATA, ranges[range][1]);
-          const data = new Uint8Array(await file.slice(pos, to).arrayBuffer());
+          const [from, end] = ranges[range];
+          if (pos === from) part = new Uint8Array(await file.slice(from, end).arrayBuffer());
+          const to = Math.min(pos + FRAME_DATA, end);
+          const data = part.subarray(pos - from, to - from);
           frame = { offset: pos, size: data.length, bytes: encodeFwFrame(pos, data) };
           pos = to;
           if (pos === ranges[range][1] && ++range < ranges.length) pos = ranges[range][0];
@@ -2902,26 +2934,32 @@ async function sendRanges(file, ranges) {
         if (!waiting.size) lastAnswer = Date.now();
         waiting.set(frame.offset, frame);
         try {
-          await port.send(frame.bytes, fast);
+          await port.send(frame.bytes, SEND_MODES[mode].max, SEND_MODES[mode].fast, 4); // a part sent twice fails its CRC and is sent again
         } catch (err) {
-          if (state.port !== port || !port.device.gatt.connected) throw new Error('se perdió la conexión Bluetooth');
-          fault();
-          await sleep(100);
-          await port.send(new Uint8Array([0x0A]), false); // close the frame that was cut
+          lastError = err.message;
+          log(`Bluetooth: ${err.message} (modo ${mode + 1})`, 'sys');
+          faults = 2;
+          fault(); // it already insisted: change the way of writing
+          await endLine(); // closes the frame that was cut
+          if (waiting.has(frame.offset)) lost(frame.offset);
         }
         continue;
       }
       await Promise.race([new Promise((r) => { wake = r; }), sleep(500)]);
       if (waiting.size && Date.now() - lastAnswer > FRAME_TIMEOUT) {
-        if (++silences > 8) throw new Error('el dash dejó de responder');
         fault();
-        await port.send(new Uint8Array([0x0A]), false);
+        await endLine();
         const st = await fwStatus().catch(() => null);
         if (st && st.state !== 'receiving') throw new Error(st.msg || 'el dash canceló el envío');
         for (const o of [...waiting.keys()]) lost(o);
         lastAnswer = Date.now();
       }
     }
+  } catch (err) {
+    // The dash knows better when it was its side that stopped
+    const st = state.port === port ? await fwStatus().catch(() => null) : null;
+    if (st && st.state === 'error') err = new Error(st.msg);
+    throw err;
   } finally {
     state.onFrameReply = null;
   }
