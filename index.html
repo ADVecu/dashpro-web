@@ -413,7 +413,8 @@
   <button id="btn-install" hidden>Instalar app</button>
   <button class="primary" id="btn-connect">Conectar</button>
   <button id="btn-ble" title="Conectar por Bluetooth" hidden>Bluetooth</button>
-  <button id="btn-wifi" title="Conectar por la red WiFi del dash" hidden>WiFi</button>
+  <!-- Only in developer mode until 1.3.0, the first version with WiFi, is out -->
+  <button id="btn-wifi" class="dev-only" title="Conectar por la red WiFi del dash" hidden>WiFi</button>
   <button id="btn-disconnect" disabled hidden>Desconectar</button>
 </header>
 
@@ -432,8 +433,7 @@
 </div>
 
 <div class="banner" id="unsupported">
-  Este navegador no puede conectarse al dash. Abre la app en <b>Chrome</b> o <b>Edge</b>, en un computador o en Android.
-  En iPhone, si tu dash tiene el módulo inalámbrico, enciende su WiFi en Ajustes › Sistema, conéctate a esa red y abre <b>http://192.168.4.1</b>.
+  Este navegador no puede conectarse al dash. Abre la app en <b>Chrome</b> o <b>Edge</b>, en un computador o en Android (en iPhone no es posible).
 </div>
 
 <div class="banner update" id="dash-host">
@@ -570,7 +570,7 @@
     <section>
       <h2>Actualizar</h2>
       <p class="note" style="margin-top:0">
-        Se copia el paquete a la SD del dash (por Bluetooth o WiFi, solo lo que cambió), el dash lo verifica, instala el código en el banco libre y reinicia.
+        Se copia el paquete a la SD del dash (por Bluetooth, solo lo que cambió), el dash lo verifica, instala el código en el banco libre y reinicia.
         Si cambiaron los gráficos, al arrancar muestra "ACTUALIZANDO GRAFICOS" (puede tardar unos minutos).
         Conecta la batería y no apagues el dash durante la actualización.
       </p>
@@ -3873,7 +3873,7 @@ function init() {
     $('btn-sd-pick').disabled = true;
     $('sd-info').textContent = 'Este navegador no puede abrir la SD del dash. Hazlo desde un PC con Chrome o Edge y el cable USB.';
     fwStep(onDash ? 'Abre un paquete .dashfw que ya tengas descargado y toca Actualizar firmware.'
-      : 'Elige una versión o abre un paquete, conéctate por Bluetooth o WiFi y toca Actualizar firmware. Si el dash tiene una versión que aún no lo permite, actualízalo esta vez desde un PC con el cable USB.', null);
+      : 'Elige una versión o abre un paquete, conéctate por Bluetooth y toca Actualizar firmware. Si el dash tiene una versión que aún no lo permite, actualízalo esta vez desde un PC con el cable USB.', null);
   }
 
   for (const b of $('tabs').children) b.onclick = () => showPage(b.dataset.page);
@@ -3967,7 +3967,7 @@ function init() {
   window.addEventListener('beforeunload', (e) => {
     if (state.dirty.size) { e.preventDefault(); e.returnValue = ''; }
   });
-  log('Listo. ' + (onDash ? 'Conectando por WiFi…' : 'Conecta el dash por USB y pulsa Conectar, o usa Bluetooth o WiFi si tiene el módulo.'), 'sys');
+  log('Listo. ' + (onDash ? 'Conectando por WiFi…' : 'Conecta el dash por USB y pulsa Conectar, o usa Bluetooth si tiene el módulo.'), 'sys');
   if (onDash) connectWifi(); else initPwa();
 }
 
