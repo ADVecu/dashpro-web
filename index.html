@@ -1131,6 +1131,7 @@ function command(cmd, { isDone = untilEnd, timeout = 2500, quiet = false } = {})
         timer: setTimeout(() => failWaiter(new Error(`sin respuesta a "${cmd}"`)), timeout),
       };
     });
+    reply.catch(() => {}); // the write below may fail first
     if (!quiet) log(cmd, 'tx');
     await state.writer.write(new TextEncoder().encode(cmd + '\r\n'));
     const lines = await reply;
@@ -2766,6 +2767,7 @@ const FRAME_DATA = 2048;
 const FRAME_WINDOW = 4;          // frames on their way; the dash can hold them all
 const FRAME_TIMEOUT = 4000;
 const ASSET_BLOCK = 65536;
+const LIST_SAFE = 384;           // block CRCs that fit in the Bluetooth module's buffer
 const BLE_TYPICAL_RATE = 15000;  // bytes/s, only for the estimate before starting
 
 /* 02 <stuffed: offset, data, CRC-32> 0A. The link uses 01, 0A and 0D. */
@@ -2813,19 +2815,34 @@ async function planBleUpdate(pkg) {
   const ranges = [[0, codePart]];
   if (!pkg.assetsSize) return { codePart, ranges, assets: 0 };
 
-  fwStep('Comparando los gráficos con los del dash…', 0);
-  await command('FW BLOCKS ' + pkg.assetsSize);
-  await waitFw((st) => st.state === 'hash_done',
-    (st) => fwStep('Comparando los gráficos con los del dash…', Number(st.progress) || 0), 120000);
-  const have = (await command('FW BLOCKS?', { quiet: true, timeout: 10000 })).join('').match(/.{8}/g) || [];
   const blocks = Math.ceil(pkg.assetsSize / ASSET_BLOCK);
-  if (have.length !== blocks) throw new Error('la lista de gráficos del dash llegó incompleta');
+  const list = async (count) => {
+    fwStep('Comparando los gráficos con los del dash…', 0);
+    await command('FW BLOCKS ' + Math.min(count * ASSET_BLOCK, pkg.assetsSize));
+    await waitFw((st) => st.state === 'hash_done',
+      (st) => fwStep('Comparando los gráficos con los del dash…', Number(st.progress) || 0), 120000);
+    const lines = await command('FW BLOCKS?', { quiet: true, timeout: 10000 });
+    const crcs = lines.join('').match(/^([0-9A-F]{8})+$/) ? lines.join('').match(/.{8}/g) : [];
+    return crcs.length === count ? crcs : null;
+  };
+  let have = await list(blocks);
+  const partial = !have && blocks > LIST_SAFE;
+  if (partial) {
+    // 1.2.0-beta.9 sends the list faster than Bluetooth takes it and its end gets
+    // lost. A shorter one arrives whole; the dash checks the rest itself (SHA-256)
+    // before it installs anything.
+    have = await list(LIST_SAFE);
+  }
+  if (!have) throw new Error('la lista de gráficos del dash llegó incompleta; acerca el celular e inténtalo de nuevo');
 
-  for (let i = 0; i < blocks; i++) {
+  for (let i = 0; i < have.length; i++) {
     const from = codePart + i * ASSET_BLOCK;
     const to = Math.min(from + ASSET_BLOCK, codePart + pkg.assetsSize);
     const crc = crc32(new Uint8Array(await pkg.file.slice(from, to).arrayBuffer()));
     if (crc !== parseInt(have[i], 16)) ranges.push([from, to]);
+  }
+  if (partial && ranges.length > 1) {
+    throw new Error('esta versión cambia los gráficos y el firmware instalado no puede recibirlos por Bluetooth; actualiza esta vez con el cable USB');
   }
   return { codePart, ranges, assets: ranges.length > 1 ? pkg.assetsSize : 0 };
 }
