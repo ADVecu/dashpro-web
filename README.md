@@ -16,7 +16,7 @@ Close other programs that have the dash's COM port open first; only one program 
 
 **Bluetooth** connects without the cable (Web Bluetooth: Chrome or Edge on a computer or Android; iPhone browsers do not have it). The first time, open Ajustes › Sistema › Bluetooth › Vincular on the dash and type the six-digit code it shows when the system asks for it. If the system never asks, pair `DashPRO-XXXX` from its own Bluetooth settings while the code is on screen, then connect here.
 
-Settings, trips, time and En vivo work the same. The firmware can be updated too, on dashes that announce `fwbt` (1.2.0 on): the page compares the package with what the dash has installed and sends only the parts that differ, usually just the code (about 1 MB); see `updateOverBle()`. The boot image and DFU still need the USB cable. `blePort()` in `index.html` gives the Bluetooth device the parts of `SerialPort` the app uses, so the rest of the page does not care how it is connected.
+Settings, trips, time and En vivo work the same. The firmware can be updated too, on dashes that announce `fwbt` (1.3.0 on): the page compares the package with what the dash has installed and sends only the parts that differ, usually just the code (about 1 MB); see `updateOverBle()`. The boot image and DFU still need the USB cable. `blePort()` in `index.html` gives the Bluetooth device the parts of `SerialPort` the app uses, so the rest of the page does not care how it is connected.
 
 ## Install
 
