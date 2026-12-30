@@ -413,6 +413,7 @@
   <button id="btn-install" hidden>Instalar app</button>
   <button class="primary" id="btn-connect">Conectar</button>
   <button id="btn-ble" title="Conectar por Bluetooth" hidden>Bluetooth</button>
+  <button id="btn-wifi" title="Conectar por la red WiFi del dash" hidden>WiFi</button>
   <button id="btn-disconnect" disabled hidden>Desconectar</button>
 </header>
 
@@ -431,7 +432,12 @@
 </div>
 
 <div class="banner" id="unsupported">
-  Este navegador no puede conectarse al dash. Abre la app en <b>Chrome</b> o <b>Edge</b>, en un computador o en Android (en iPhone no es posible).
+  Este navegador no puede conectarse al dash. Abre la app en <b>Chrome</b> o <b>Edge</b>, en un computador o en Android.
+  En iPhone, si tu dash tiene el módulo inalámbrico, enciende su WiFi en Ajustes › Sistema, conéctate a esa red y abre <b>http://192.168.4.1</b>.
+</div>
+
+<div class="banner update" id="dash-host">
+  Estás en la red WiFi del dash, sin internet. Para actualizar, descarga antes el paquete .dashfw con tu internet normal.
 </div>
 
 <!-- Summary -->
@@ -445,7 +451,7 @@
         <dt>Protocolo</dt><dd id="dev-proto">—</dd>
         <dt>Número de serie</dt><dd id="dev-serial">—</dd>
         <dt>Conexión</dt><dd id="dev-usb">—</dd>
-        <dt>Módulo Bluetooth</dt><dd id="dev-radio">—</dd>
+        <dt>Módulo inalámbrico</dt><dd id="dev-radio">—</dd>
       </dl>
     </section>
 
@@ -564,7 +570,7 @@
     <section>
       <h2>Actualizar</h2>
       <p class="note" style="margin-top:0">
-        Se copia el paquete a la SD del dash (por Bluetooth, solo lo que cambió), el dash lo verifica, instala el código en el banco libre y reinicia.
+        Se copia el paquete a la SD del dash (por Bluetooth o WiFi, solo lo que cambió), el dash lo verifica, instala el código en el banco libre y reinicia.
         Si cambiaron los gráficos, al arrancar muestra "ACTUALIZANDO GRAFICOS" (puede tardar unos minutos).
         Conecta la batería y no apagues el dash durante la actualización.
       </p>
@@ -851,16 +857,18 @@ function setConnected(on) {
   $('status-text').textContent = on ? 'Conectado' : 'Desconectado';
   $('btn-connect').disabled = on;
   $('btn-disconnect').disabled = !on;
-  $('btn-connect').hidden = on || !('serial' in navigator);
-  $('btn-ble').hidden = on || !navigator.bluetooth;
+  $('btn-connect').hidden = on || !(onDash || 'serial' in navigator);
+  $('btn-ble').hidden = on || onDash || !navigator.bluetooth;
   $('btn-ble').disabled = on;
+  $('btn-wifi').hidden = on || !hasWifi;
+  $('btn-wifi').disabled = on;
   $('btn-disconnect').hidden = !on;
   updateBootButtons();
   for (const id of ['btn-mem', 'btn-time-sync', 'btn-trip1', 'btn-trip2',
                     'btn-dfu', 'btn-reload', 'btn-export', 'btn-import', 'btn-defaults']) {
     $(id).disabled = !on;
   }
-  if (overBle()) $('btn-dfu').disabled = true;
+  if (wireless()) $('btn-dfu').disabled = true;
   if (!on) {
     for (const id of ['dev-radio', 'dev-product', 'dev-fw', 'dev-proto', 'dev-serial', 'dev-usb', 'time-dash']) $(id).textContent = '—';
     $('mem-body').innerHTML = '<span class="muted">Conecta el dash para ver la memoria.</span>';
@@ -876,9 +884,17 @@ function setConnected(on) {
   renderLive();
 }
 
-/* Bluetooth carries the settings, the live data and the firmware (sendOverBle);
- * the boot image and DFU need the USB cable. */
-const overBle = () => !!(state.port && state.port.ble);
+/* The dash's own WiFi network serves this same page (packed into its module by
+ * the firmware repo): there it connects to the dash that served it. */
+const onDash = document.documentElement.dataset.host === 'dash';
+
+/* Only Chrome and the like let an https page reach the dash's network. From an
+ * iPhone, the page the dash serves does the same. */
+const hasWifi = !onDash && ('serial' in navigator || !!navigator.bluetooth);
+
+/* Without the cable (Bluetooth or WiFi): settings, live data and firmware
+ * (updateWireless); the boot image and DFU need USB. */
+const wireless = () => !!(state.port && state.port.wireless);
 
 /* A Web Bluetooth device with the parts of SerialPort this app uses */
 function blePort(device) {
@@ -926,10 +942,13 @@ function blePort(device) {
   }
 
   const port = {
-    ble: true,
-    device,
+    wireless: 'Bluetooth',
+    rate: 15000,
+    sendModes: BLE_SEND_MODES,
     send,
     name: device.name || 'DashPRO',
+    alive: () => device.gatt.connected,
+    again: () => blePort(device),
     readable: null,
     writable: null,
     async open() {
@@ -960,6 +979,82 @@ function blePort(device) {
   return port;
 }
 
+/* The dash's own WiFi network. Chrome lets an https page open this socket because
+ * it is a private address, once the user allows "local network" (Chrome 147+). */
+const WIFI_HOST = onDash ? location.host : '192.168.4.1';
+const localNetwork = async () => {
+  try { return (await navigator.permissions.query({ name: 'local-network' })).state; } catch (_) { return ''; }
+};
+
+/* A WebSocket to the dash with the parts of SerialPort this app uses */
+function wifiPort() {
+  let ws = null, input = null;
+  const endInput = () => { if (input) { try { input.close(); } catch (_) {} input = null; } };
+
+  /* TCP does not lose anything: only keep what waits here small */
+  async function send(data, max = data.length) {
+    for (let i = 0; i < data.length; i += max) {
+      while (ws.readyState === WebSocket.OPEN && ws.bufferedAmount > 8192) await new Promise((r) => setTimeout(r, 5));
+      if (ws.readyState !== WebSocket.OPEN) throw new Error('se perdió la conexión WiFi');
+      ws.send(data.slice(i, i + max));
+    }
+  }
+
+  const port = {
+    wireless: 'WiFi',
+    rate: 60000,
+    sendModes: [{ max: 1024, fast: true }],
+    send,
+    name: WIFI_HOST,
+    readable: null,
+    writable: { getWriter: () => ({ write: (data) => send(data, 1024), releaseLock() {} }) },
+    alive: () => ws.readyState === WebSocket.OPEN,
+    again: () => wifiPort(),
+    async open() {
+      port.readable = new ReadableStream({ start(c) { input = c; }, cancel() { input = null; } });
+      // The user may still have to answer the browser's question
+      const patience = !onDash && await localNetwork() === 'prompt' ? 60000 : 8000;
+      try {
+        ws = new WebSocket(`ws://${WIFI_HOST}/ws`);
+      } catch (_) {
+        throw new Error('este navegador no permite conectarse por WiFi desde la app; actualiza Chrome');
+      }
+      ws.binaryType = 'arraybuffer';
+      await new Promise((resolve, reject) => {
+        const fail = (text) => { clearTimeout(timer); reject(new Error(text)); ws.close(); };
+        const silent = async () => fail(!onDash && await localNetwork() === 'denied'
+          ? 'Chrome tiene bloqueado el acceso a la red local; permítelo en los permisos de esta página'
+          : 'el dash no responde. Conecta este equipo a la red WiFi del dash (Ajustes › Sistema › WiFi) y, si avisa que no tiene internet, elige seguir conectado');
+        const timer = setTimeout(silent, patience);
+        ws.onmessage = (e) => { // text: the module; binary: the dash
+          if (typeof e.data !== 'string') { if (input) input.enqueue(new Uint8Array(e.data)); return; }
+          if (e.data === 'READY') { clearTimeout(timer); resolve(); return; }
+          fail(e.data === 'BUSY' ? 'otro dispositivo está conectado al dash; desconéctalo primero' : 'el dash rechazó la conexión');
+        };
+        ws.onclose = () => { silent(); endInput(); };
+      });
+    },
+    async close() {
+      endInput();
+      if (ws) ws.close();
+    },
+  };
+  return port;
+}
+
+async function connectWifi() {
+  const port = wifiPort();
+  $('btn-connect').disabled = $('btn-wifi').disabled = true;
+  $('status-text').textContent = 'Conectando…';
+  try {
+    await openPort(port);
+  } catch (err) {
+    toast('Error al conectar: ' + err.message);
+    if (state.port !== port) await port.close();
+    await disconnect();
+  }
+}
+
 async function connectBle() {
   let port = null;
   $('btn-ble').disabled = true;
@@ -978,6 +1073,7 @@ async function connectBle() {
 }
 
 async function connect() {
+  if (onDash) { await connectWifi(); return; }
   try {
     const port = await navigator.serial.requestPort({ filters: DASH_FILTERS });
     await openPort(port);
@@ -1007,11 +1103,11 @@ async function reconnectGranted(timeoutMs) {
   return false;
 }
 
-/* The same over Bluetooth, for the device in use before the reboot */
-async function reconnectBle(device, timeoutMs) {
+/* The same without the cable, for the dash in use before the reboot */
+async function reconnectWireless(last, timeoutMs) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
-    const port = blePort(device);
+    const port = last.again();
     try {
       await openPort(port);
       if (state.port === port) return true;
@@ -1032,8 +1128,8 @@ async function openPort(port) {
     state.lineBuf = '';
     setConnected(true);
 
-    if (port.ble) {
-      $('dev-usb').textContent = `Bluetooth · ${port.name}`;
+    if (port.wireless) {
+      $('dev-usb').textContent = `${port.wireless} · ${port.name}`;
     } else {
       const info = port.getInfo();
       $('dev-usb').textContent = `USB · VID ${hex4(info.usbVendorId)} · PID ${hex4(info.usbProductId)}`;
@@ -1131,7 +1227,7 @@ const oneLine = () => true;
 function command(cmd, { isDone = untilEnd, timeout = 2500, quiet = false } = {}) {
   const run = async () => {
     if (!state.writer) throw new Error('no conectado');
-    if (overBle()) timeout *= 3;
+    if (wireless()) timeout *= 3;
     const reply = new Promise((resolve, reject) => {
       state.waiter = {
         lines: [], isDone, resolve, reject,
@@ -2436,6 +2532,59 @@ function crc32(bytes) {
   return (c ^ 0xFFFFFFFF) >>> 0;
 }
 
+/* First 32 bits of the fractional part of the cube roots of the first 64 primes */
+const SHA256_K = new Int32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+/* The browser's own one only exists on https pages, and the dash serves http */
+async function sha256(data) {
+  if (window.crypto && crypto.subtle) return crypto.subtle.digest('SHA-256', data);
+  const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  const h = new Int32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const w = new Int32Array(64);
+  const blocks = (src, from, count) => {
+    for (let p = from, end = from + count * 64; p < end; p += 64) {
+      for (let i = 0, j = p; i < 16; i++, j += 4) w[i] = (src[j] << 24) | (src[j + 1] << 16) | (src[j + 2] << 8) | src[j + 3];
+      for (let i = 16; i < 64; i++) {
+        const x = w[i - 15], y = w[i - 2];
+        w[i] = (w[i - 16] + w[i - 7] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ (x >>> 3)) +
+          ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ (y >>> 10))) | 0;
+      }
+      let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+      for (let i = 0; i < 64; i++) {
+        const t1 = (k + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + ((e & f) ^ (~e & g)) + SHA256_K[i] + w[i]) | 0;
+        const t2 = (((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        k = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+    }
+  };
+  const whole = Math.floor(bytes.length / 64);
+  for (let n = 0; n < whole; n += 16384) {
+    blocks(bytes, n * 64, Math.min(16384, whole - n));
+    await sleep(0); // keep the page responsive
+  }
+  const rest = bytes.length - whole * 64;
+  const tail = new Uint8Array(rest < 56 ? 64 : 128);
+  tail.set(bytes.subarray(whole * 64));
+  tail[rest] = 0x80;
+  const dv = new DataView(tail.buffer);
+  dv.setUint32(tail.length - 8, Math.floor(bytes.length / 0x20000000));
+  dv.setUint32(tail.length - 4, (bytes.length << 3) >>> 0);
+  blocks(tail, 0, tail.length / 64);
+  const out = new DataView(new ArrayBuffer(32));
+  h.forEach((v, i) => out.setInt32(i * 4, v));
+  return out.buffer;
+}
+
 const toHex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 /* Read and verify a .dashfw entirely in the browser (header, CRC, SHA-256) */
@@ -2469,9 +2618,9 @@ async function openPackage(file) {
     $('pkg-check').innerHTML = '<span class="bad">tamaño incorrecto (archivo incompleto)</span>';
     return;
   }
-  const codeSha = toHex(await crypto.subtle.digest('SHA-256',
+  const codeSha = toHex(await sha256(
     await file.slice(PKG_HEADER_SIZE, PKG_HEADER_SIZE + codeSize).arrayBuffer()));
-  const assetsSha = toHex(await crypto.subtle.digest('SHA-256',
+  const assetsSha = toHex(await sha256(
     await file.slice(PKG_HEADER_SIZE + codeSize).arrayBuffer()));
   if (codeSha !== toHex(head.slice(52, 84)) || assetsSha !== toHex(head.slice(92, 124))) {
     $('pkg-check').innerHTML = '<span class="bad">contenido dañado (SHA-256)</span>';
@@ -2543,8 +2692,8 @@ async function loadVersions() {
     }
   } catch (err) {
     fwv.list = null;
-    fwv.error = navigator.onLine ? 'No se pudo leer la lista de versiones (' + err.message + ').' : 'Sin conexión a internet: la lista de versiones necesita conexión.';
-    $('btn-fwv-reload').hidden = false;
+    fwv.error = onDash ? 'En la red del dash no hay internet para ver la lista. Usa un paquete .dashfw ya descargado.' : navigator.onLine ? 'No se pudo leer la lista de versiones (' + err.message + ').' : 'Sin conexión a internet: la lista de versiones necesita conexión.';
+    $('btn-fwv-reload').hidden = onDash;
   }
   fwv.loading = false;
   renderVersions();
@@ -2655,7 +2804,7 @@ async function useVersion(v) {
 
 function updateFwButton() {
   const caps = (state.info.caps || '').split(',');
-  $('btn-fw-update').disabled = !(state.pkg && state.port && caps.includes(overBle() ? 'fwbt' : 'fw') && !state.fwBusy && !state.bootBusy);
+  $('btn-fw-update').disabled = !(state.pkg && state.port && caps.includes(wireless() ? 'fwbt' : 'fw') && !state.fwBusy && !state.bootBusy);
   if ($('btn-fwv-use')) $('btn-fwv-use').disabled = fwv.busy || state.fwBusy;
 }
 
@@ -2682,7 +2831,7 @@ async function refreshFwInfo() {
   try {
     const st = parseKv(await command('FW STATUS?', { quiet: true }));
     $('fw-bank').textContent = st.bank || '—';
-    $('fw-boot').textContent = (BOOT_TEXT[st.boot] || st.boot || '—') + (overBle() && !caps.includes('fwbt') ? ' · para actualizar esta versión conecta el USB' : '');
+    $('fw-boot').textContent = (BOOT_TEXT[st.boot] || st.boot || '—') + (wireless() && !caps.includes('fwbt') ? ' · para actualizar esta versión conecta el USB' : '');
     updateFwButton();
     return st;
   } catch (_) {
@@ -2722,6 +2871,7 @@ async function copyPackageToSd(file) {
 /* From the moment the dash has the whole package until the new firmware confirms
  * itself. reconnect() resolves true once the dash is back. */
 async function followInstall(reconnect) {
+  const last = state.port;
   let rebooting = false;
   for (;;) {
     await new Promise((r) => setTimeout(r, 1000));
@@ -2735,18 +2885,18 @@ async function followInstall(reconnect) {
     }
     if (st.state === 'error') throw new Error(st.msg || 'error en el dash');
     fwStep(`${FW_STEP_TEXT[st.state] || st.state}… (${st.msg})`, Number(st.progress) || 0);
-    if (st.state === 'rebooting' || (overBle() && st.state === 'idle')) rebooting = true; // idle: it already restarted
-    // The Bluetooth module may outlive the dash's reboot: open it again anyway
-    if (rebooting && overBle()) { await sleep(2000); await disconnect(); break; }
+    if (st.state === 'rebooting' || (wireless() && st.state === 'idle')) rebooting = true; // idle: it already restarted
+    // The wireless module may outlive the dash's reboot: open it again anyway
+    if (rebooting && wireless()) { await sleep(2000); await disconnect(); break; }
   }
   if (!rebooting) return;
 
   fwStep('El dash se está reiniciando. Si muestra "ACTUALIZANDO GRAFICOS", espera a que termine…', null);
-  if (!await reconnect()) throw new Error('el dash no volvió a conectarse; conéctalo a mano');
+  if (!await reconnect()) throw new Error(last.wireless === 'WiFi' ? 'el dash no volvió a conectarse; revisa que este equipo siga en su red WiFi y conéctate otra vez' : 'el dash no volvió a conectarse; conéctalo a mano');
 
   // The new firmware confirms itself after ~10 s of running
   for (let i = 0; i < 20; i++) {
-    // A new version of the Bluetooth module's firmware is written after the reboot
+    // A new version of the wireless module's firmware is written after the reboot
     if (!state.port && !await reconnect()) break;
     const st = await refreshFwInfo();
     if (st && st.boot !== 'pending') break;
@@ -2762,7 +2912,7 @@ async function followInstall(reconnect) {
   }
 }
 
-/* ---------------- Firmware over Bluetooth ---------------- */
+/* ---------------- Firmware without the cable ---------------- */
 
 /*
  * The dash rebuilds the package on its SD card from what it has installed plus
@@ -2776,10 +2926,9 @@ const FRAME_TIMEOUT = 4000;
 const FRAME_GIVE_UP = 25000;     // the dash drops the transfer after 30 s without data
 /* Ways to write a frame, tried in order when the phone fails: without response
  * it must fit in one packet (the module takes 244 at most) */
-const SEND_MODES = [{ max: 240, fast: true }, { max: 180, fast: false }, { max: 20, fast: false }];
+const BLE_SEND_MODES = [{ max: 240, fast: true }, { max: 180, fast: false }, { max: 20, fast: false }];
 const ASSET_BLOCK = 65536;
 const LIST_SAFE = 384;           // block CRCs that fit in the Bluetooth module's buffer
-const BLE_TYPICAL_RATE = 15000;  // bytes/s, only for the estimate before starting
 
 /* 02 <stuffed: offset, data, CRC-32> 0A. The link uses 01, 0A and 0D. */
 function encodeFwFrame(offset, data) {
@@ -2810,7 +2959,7 @@ async function waitFw(done, onStatus, timeoutMs) {
     try {
       st = await fwStatus();
     } catch (err) {
-      if (!state.port) throw new Error('se perdió la conexión Bluetooth');
+      if (!state.port) throw new Error('se perdió la conexión con el dash');
     }
     if (st && st.state === 'error') throw new Error(st.msg || 'error en el dash');
     if (st && done(st)) return st;
@@ -2821,7 +2970,7 @@ async function waitFw(done, onStatus, timeoutMs) {
 }
 
 /* Parts of the package file the dash lacks: {ranges: [[from, to]], assets} */
-async function planBleUpdate(pkg) {
+async function planUpdate(pkg) {
   const codePart = PKG_HEADER_SIZE + pkg.codeSize;
   const ranges = [[0, codePart]];
   if (!pkg.assetsSize) return { codePart, ranges, assets: 0 };
@@ -2887,7 +3036,7 @@ async function planBleUpdate(pkg) {
     if (crcs[i] !== parseInt(have[i], 16)) ranges.push([from, Math.min(from + ASSET_BLOCK, codePart + pkg.assetsSize)]);
   }
   if (partial && ranges.length > 1) {
-    throw new Error('esta versión cambia los gráficos y el firmware instalado no puede recibirlos por Bluetooth; actualiza esta vez con el cable USB');
+    throw new Error('esta versión cambia los gráficos y el firmware instalado no puede recibirlos sin el cable; actualiza esta vez con el cable USB');
   }
   return { codePart, ranges, assets: ranges.length > 1 ? pkg.assetsSize : 0 };
 }
@@ -2895,6 +3044,7 @@ async function planBleUpdate(pkg) {
 async function sendRanges(file, ranges) {
   const total = ranges.reduce((n, [a, b]) => n + b - a, 0);
   const port = state.port;
+  const modes = port.sendModes;
   const waiting = new Map();   // offset -> frame, in the order they were sent
   const again = [];
   let range = 0, pos = ranges[0][0], part = null;
@@ -2905,10 +3055,10 @@ async function sendRanges(file, ranges) {
   const lost = (offset) => { again.push(waiting.get(offset)); waiting.delete(offset); };
   /* Three failures in a row: a slower way of writing */
   const fault = () => {
-    if (++faults >= 3 && mode < SEND_MODES.length - 1) { mode++; faults = 0; }
+    if (++faults >= 3 && mode < modes.length - 1) { mode++; faults = 0; }
   };
   const checkLink = () => {
-    if (state.port !== port || !port.device.gatt.connected) throw new Error('se perdió la conexión Bluetooth');
+    if (state.port !== port || !port.alive()) throw new Error('se perdió la conexión ' + port.wireless);
     if (Date.now() - lastAck > FRAME_GIVE_UP) {
       throw new Error(`el envío se detuvo en ${kb(acked)} (modo ${mode + 1}${lastError ? ', ' + lastError : ''})`);
     }
@@ -2967,10 +3117,10 @@ async function sendRanges(file, ranges) {
         if (!waiting.size) lastAnswer = Date.now();
         waiting.set(frame.offset, frame);
         try {
-          await port.send(frame.bytes, SEND_MODES[mode].max, SEND_MODES[mode].fast, 4); // a part sent twice fails its CRC and is sent again
+          await port.send(frame.bytes, modes[mode].max, modes[mode].fast, 4); // a part sent twice fails its CRC and is sent again
         } catch (err) {
           lastError = err.message;
-          log(`Bluetooth: ${err.message} (modo ${mode + 1})`, 'sys');
+          log(`${port.wireless}: ${err.message} (modo ${mode + 1})`, 'sys');
           faults = 2;
           fault(); // it already insisted: change the way of writing
           await endLine(); // closes the frame that was cut
@@ -2998,8 +3148,8 @@ async function sendRanges(file, ranges) {
   }
 }
 
-async function updateOverBle(pkg) {
-  const device = state.port.device;
+async function updateWireless(pkg) {
+  const port = state.port;
   let lock = null;
   let receiving = false;
 
@@ -3007,14 +3157,14 @@ async function updateOverBle(pkg) {
   updateFwButton();
   try {
     await stopLive();
-    const plan = await planBleUpdate(pkg);
+    const plan = await planUpdate(pkg);
     const total = plan.ranges.reduce((n, [a, b]) => n + b - a, 0);
-    const time = fmtLeft(total / BLE_TYPICAL_RATE + (plan.assets ? 60 : 0));
+    const time = fmtLeft(total / port.rate + (plan.assets ? 60 : 0));
     fwStep('—', null);
-    if (!confirm(`¿Actualizar el dash a la versión ${pkg.version} por Bluetooth? ` +
-        (plan.assets ? `También cambian los gráficos: hay que enviar ${mb(total)} y puede tardar ${time}. Con el cable USB es más rápido. `
+    if (!confirm(`¿Actualizar el dash a la versión ${pkg.version} por ${port.wireless}? ` +
+        (plan.assets ? `También cambian los gráficos: hay que enviar ${mb(total)} y puede tardar ${time}.${port.wireless === 'Bluetooth' ? ' Con el cable USB o por WiFi es más rápido.' : ''} `
           : `Se envían ${mb(total)}, ${time}. `) +
-        'Deja el celular cerca con esta página abierta y no apagues el dash.')) return;
+        'Deja el celular cerca con esta página abierta, no dejes que se apague su pantalla y no apagues el dash.')) return;
 
     // A phone that turns its screen off pauses the page
     try { lock = await navigator.wakeLock.request('screen'); } catch (_) {}
@@ -3026,7 +3176,7 @@ async function updateOverBle(pkg) {
     await sendRanges(pkg.file, plan.ranges);
     await command('FW RECV END');
     receiving = false;
-    await followInstall(() => reconnectBle(device, 15 * 60 * 1000));
+    await followInstall(() => reconnectWireless(port, 15 * 60 * 1000));
   } catch (err) {
     if (receiving && state.port) await command('FW RECV CANCEL', { quiet: true }).catch(() => {});
     fwStep('Error: ' + err.message, null);
@@ -3041,7 +3191,7 @@ async function updateOverBle(pkg) {
 async function updateFirmware() {
   const pkg = state.pkg;
   if (!pkg) return;
-  if (overBle()) { await updateOverBle(pkg); return; }
+  if (wireless()) { await updateWireless(pkg); return; }
   if (!state.sdDir) {
     toast('Elige la unidad SD del dash (la raíz, p. ej. G:)');
     await pickSd();
@@ -3416,7 +3566,7 @@ async function encodeBoot(L, gen) {
     bootStep(`Convirtiendo… cuadro ${i + 1} de ${L.n}`, Math.round((i + 1) * 100 / L.n));
   }
 
-  const sha = new Uint8Array(await crypto.subtle.digest('SHA-256', out.subarray(256)));
+  const sha = new Uint8Array(await sha256(out.subarray(256)));
   out.set(new TextEncoder().encode('DASHBOOT'), 0);
   dv.setUint16(8, 1, true);              // version
   dv.setUint16(10, 256, true);           // header size
@@ -3491,7 +3641,7 @@ function bootCaps() {
 }
 
 function updateBootButtons() {
-  const ready = state.port && bootCaps() && !overBle() && !state.bootBusy && !state.fwBusy;
+  const ready = state.port && bootCaps() && !wireless() && !state.bootBusy && !state.fwBusy;
   $('btn-boot-install').disabled = !(ready && state.bootOut);
   $('btn-boot-clear').disabled = !ready;
   $('btn-boot-download').disabled = !state.bootOut;
@@ -3510,7 +3660,7 @@ async function refreshBootInfo() {
   try {
     const st = parseKv(await command('BOOT STATUS?', { quiet: true }));
     const m = (st.installed || '').match(/^(\d+)x(\d+),(\w+),(\d+) frames,(\d+) bytes$/);
-    $('boot-installed').textContent = (overBle() ? 'para cambiarla conecta el USB · ' : '') + (st.installed === 'none' ? 'ninguna (animación original)'
+    $('boot-installed').textContent = (wireless() ? 'para cambiarla conecta el USB · ' : '') + (st.installed === 'none' ? 'ninguna (animación original)'
       : m ? `${m[1]}×${m[2]} · ${BOOT_FMT_NAMES[m[3]] || m[3]} · ${m[4]} cuadro${m[4] === '1' ? '' : 's'} · ${mb(Number(m[5]))}`
       : (st.installed || '—'));
     updateBootButtons();
@@ -3705,10 +3855,14 @@ function showPage(page) {
 }
 
 function init() {
-  const hasSerial = 'serial' in navigator;
-  const hasBle = !!navigator.bluetooth;
+  const hasSerial = !onDash && 'serial' in navigator;
+  const hasBle = !onDash && !!navigator.bluetooth;
   $('btn-ble').hidden = !hasBle;
-  if (!hasSerial && !hasBle) {
+  $('btn-wifi').hidden = !hasWifi;
+  if (onDash) {
+    $('dash-host').style.display = 'block';
+    $('fw-file').removeAttribute('accept'); // iPhones gray out a type they do not know
+  } else if (!hasSerial && !hasBle) {
     $('unsupported').style.display = 'block';
     $('btn-connect').disabled = true;
   } else if (!hasSerial) { // Android: Bluetooth only
@@ -3718,7 +3872,8 @@ function init() {
   if (!('showDirectoryPicker' in window)) {
     $('btn-sd-pick').disabled = true;
     $('sd-info').textContent = 'Este navegador no puede abrir la SD del dash. Hazlo desde un PC con Chrome o Edge y el cable USB.';
-    fwStep('Elige una versión o abre un paquete, conéctate por Bluetooth y toca Actualizar firmware. Si el dash tiene una versión que aún no lo permite, actualízalo esta vez desde un PC con el cable USB.', null);
+    fwStep(onDash ? 'Abre un paquete .dashfw que ya tengas descargado y toca Actualizar firmware.'
+      : 'Elige una versión o abre un paquete, conéctate por Bluetooth o WiFi y toca Actualizar firmware. Si el dash tiene una versión que aún no lo permite, actualízalo esta vez desde un PC con el cable USB.', null);
   }
 
   for (const b of $('tabs').children) b.onclick = () => showPage(b.dataset.page);
@@ -3730,6 +3885,7 @@ function init() {
   $('dev-toggle').onchange = (e) => setDevMode(e.target.checked);
   $('btn-connect').onclick = connect;
   $('btn-ble').onclick = connectBle;
+  $('btn-wifi').onclick = connectWifi;
   $('btn-disconnect').onclick = disconnect;
   $('btn-mem').onclick = refreshMemory;
   $('btn-time-sync').onclick = syncTime;
@@ -3811,8 +3967,8 @@ function init() {
   window.addEventListener('beforeunload', (e) => {
     if (state.dirty.size) { e.preventDefault(); e.returnValue = ''; }
   });
-  log('Listo. Conecta el dash por USB y pulsa Conectar, o usa Bluetooth si tiene el módulo.', 'sys');
-  initPwa();
+  log('Listo. ' + (onDash ? 'Conectando por WiFi…' : 'Conecta el dash por USB y pulsa Conectar, o usa Bluetooth o WiFi si tiene el módulo.'), 'sys');
+  if (onDash) connectWifi(); else initPwa();
 }
 
 /* ---------------- Installable app (PWA) ---------------- */
