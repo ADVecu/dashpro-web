@@ -6,20 +6,19 @@
       "file": "dashpro_1.2.0.dashfw",
       "size": 43584692,
       "sha256": "482c91196c4a6e0ced1093096ac3fca8351819be18c7108653aaf6092165d26a",
-      "summary": "Entradas auxiliares (interruptor, sensor de velocidad, sensor analógico o de luz) que también se comparten con rusEFI, y arreglo del cambio de mapa Engine 2/3.",
+      "summary": "Entradas auxiliares para interruptores y sensores, y arreglo del cambio de mapa.",
       "changes": {
         "Nuevo": [
-          "Entradas auxiliares, configurables en esta página (Entradas aux.): IN1 como interruptor o sensor de velocidad (el dash muestra esa velocidad en vez de la de la ECU) y una entrada analógica 0-5 V como sensor lineal de dos puntos o sensor de luz.",
-          "Entrada analógica con filtro ajustable y umbrales de falla (corto y desconectado) que se pueden desactivar para sensores que usan todo el rango 0-5 V.",
-          "Brillo de noche por el sensor de luz de la entrada analógica.",
-          "Compartir las entradas con rusEFI por CAN: con el script `adv_dash.lua` en la ECU, la analógica y la velocidad llegan como sensores y IN1 como clutch, freno, AC o torque reduction. Requiere cargar el `adv_dash.lua` nuevo y activar `luaCanRxWorkaround` en TunerStudio.",
-          "Telemetría en vivo con los valores de las entradas auxiliares.",
-          "El dash detecta si la placa trae el módulo inalámbrico ESP32-C3 (placa REV-D). Sin el módulo no cambia nada. La conexión por Bluetooth llega en una versión siguiente."
+          "Entradas auxiliares: conecta un interruptor o un sensor de velocidad en IN1, y un sensor de 0-5 V o un sensor de luz en la entrada analógica. Se configuran en Entradas aux.",
+          "Con un sensor de velocidad en IN1, el dash muestra esa velocidad.",
+          "El brillo de noche puede cambiar con el sensor de luz.",
+          "Las entradas también le llegan a la ECU rusEFI (como sensor, clutch, freno o AC). Para eso carga el nuevo script `adv_dash.lua` en la ECU y activa luaCanRxWorkaround en TunerStudio.",
+          "El dash detecta si la placa trae el módulo inalámbrico. La conexión por Bluetooth llega en una próxima versión."
         ],
         "Corregido": [
-          "Los botones Engine 2 y Engine 3 estaban cruzados. Después de actualizar, si usabas el mapa 2 o 3, elígelo otra vez.",
-          "El dash ya no cambia el mapa ni el launch guardados por lo que reporta la ECU cuando el Lua tarda en arrancar.",
-          "Para quien instaló la 1.1.0 desde GitHub: el dash ya se apaga normal al quitar el USB con el encendido apagado."
+          "Los botones Engine 2 y Engine 3 estaban cruzados. Después de actualizar, vuelve a elegir el mapa una vez.",
+          "El mapa elegido ya no se pierde al apagar y prender el dash.",
+          "El dash se apaga normal al quitar el cable USB con el encendido apagado."
         ]
       }
     },
